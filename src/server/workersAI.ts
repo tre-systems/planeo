@@ -27,46 +27,47 @@ const GEMMA4_OUTPUT_NEURONS_PER_M = 27_273;
 export const ESTIMATED_VISION_NEURONS = 25;
 export const ESTIMATED_CHAT_NEURONS = 10;
 
-export const WORKERS_AI_DECISION_MAX_TOKENS = 220;
+export const WORKERS_AI_DECISION_MAX_TOKENS = 240;
 export const WORKERS_AI_CHAT_MAX_TOKENS = 120;
 
+// Keep the Workers AI schema flat and free of `minLength`/`minimum`/`maximum`
+// constraints (which can trigger verbose whitespace stalls in vLLM's JSON
+// grammar compiler). A single `amount` field avoids asking the model to emit
+// contradictory `distance` + `degrees` keys; `parseAndNormalizeDecisionJson`
+// maps `amount` onto `distance` (1-5) or `degrees` (1-45) and validates via
+// AIResponseSchema.
 export const aiResponseJsonSchema: Record<string, unknown> = {
   type: "object",
   properties: {
-    chatMessage: {
-      type: "string",
-      description: "A brief spoken line, one sentence or a question.",
-    },
-    memoryNote: {
-      type: "string",
-      description:
-        "Optional short factual note (under 15 words) worth remembering later.",
-    },
+    chatMessage: { type: "string" },
+    memoryNote: { type: "string" },
     action: {
       type: "object",
       properties: {
-        type: { type: "string", enum: ["move", "turn", "none"] },
+        type: { type: "string", enum: ["move", "turn"] },
         direction: {
           type: "string",
           enum: ["forward", "backward", "left", "right"],
-          description: "forward/backward for move; left/right for turn.",
         },
-        distance: {
-          type: "number",
-          description: "For move: grid squares to travel, 1-5.",
-        },
-        degrees: {
-          type: "number",
-          description: "For turn: how far to rotate, 1-45.",
-        },
+        amount: { type: "number" },
       },
-      required: ["type"],
+      required: ["type", "direction", "amount"],
       additionalProperties: false,
     },
   },
-  required: ["action"],
+  required: ["chatMessage", "memoryNote", "action"],
   additionalProperties: false,
 };
+
+// Workers AI compiles `json_schema` into a structural grammar without injecting
+// schema `description`s into the prompt, so append a brief field guide so
+// Gemma 4 consistently speaks and actively moves/turns around the scene.
+const WORKERS_AI_DECISION_FORMAT_GUIDE = `
+
+Respond ONLY as compact single-line JSON with these exact keys:
+- "chatMessage": one brief, natural spoken sentence reacting to what you currently see in the image (colors, cubes, paintings, neon grid, other eyeballs) or talking to the others. Always say something.
+- "memoryNote": short factual note under 12 words about a landmark or cube you see (or "" if nothing new).
+- "action": {"type":"move","direction":"forward"|"backward","amount":1-5} OR {"type":"turn","direction":"left"|"right","amount":15-45}. Actively mix moving and turning to explore cubes and approach other entities.`;
 
 export interface WorkersAiUsageLike {
   prompt_tokens?: number;
@@ -214,17 +215,17 @@ export const parseAndNormalizeDecisionJson = (
       normalized["action"] = { type: "none" };
     } else if (a["type"] === "move") {
       const direction = a["direction"] === "backward" ? "backward" : "forward";
-      const rawDist = Number(a["distance"]);
+      const rawDist = Number(a["distance"] ?? a["amount"]);
       const distance = Number.isFinite(rawDist)
-        ? Math.max(1, Math.min(5, rawDist))
-        : 1;
+        ? Math.max(1, Math.min(5, Math.round(rawDist)))
+        : 2;
       normalized["action"] = { type: "move", direction, distance };
     } else if (a["type"] === "turn") {
       const direction = a["direction"] === "right" ? "right" : "left";
-      const rawDeg = Number(a["degrees"]);
+      const rawDeg = Number(a["degrees"] ?? a["amount"]);
       const degrees = Number.isFinite(rawDeg)
-        ? Math.max(1, Math.min(45, rawDeg))
-        : 20;
+        ? Math.max(1, Math.min(45, Math.round(rawDeg)))
+        : 25;
       normalized["action"] = { type: "turn", direction, degrees };
     } else {
       normalized["action"] = rawAction;
@@ -253,7 +254,10 @@ export const runWorkersAiDecision = async (
   );
   const output = (await env.AI.run(model as "@cf/google/gemma-4-26b-a4b-it", {
     messages: [
-      { role: "system", content: systemInstruction },
+      {
+        role: "system",
+        content: `${systemInstruction}${WORKERS_AI_DECISION_FORMAT_GUIDE}`,
+      },
       {
         role: "user",
         content: [
@@ -262,8 +266,8 @@ export const runWorkersAiDecision = async (
         ],
       },
     ],
-    temperature: 0.4,
-    top_p: 0.7,
+    temperature: 0.7,
+    top_p: 0.9,
     max_tokens: WORKERS_AI_DECISION_MAX_TOKENS,
     chat_template_kwargs: { enable_thinking: false },
     response_format: {

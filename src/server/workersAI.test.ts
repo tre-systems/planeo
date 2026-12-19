@@ -73,6 +73,17 @@ describe("workersAI helpers", () => {
       action: { type: "move", direction: "forward", distance: 5 },
     });
 
+    const amountAction = JSON.stringify({
+      chatMessage: "Turning toward the bright blue cube.",
+      memoryNote: "Blue cube near the grid edge.",
+      action: { type: "turn", direction: "right", amount: 30 },
+    });
+    expect(parseAndNormalizeDecisionJson(amountAction)).toEqual({
+      chatMessage: "Turning toward the bright blue cube.",
+      memoryNote: "Blue cube near the grid edge.",
+      action: { type: "turn", direction: "right", degrees: 30 },
+    });
+
     expect(parseAndNormalizeDecisionJson("not json at all")).toBeUndefined();
     expect(
       parseAndNormalizeDecisionJson(

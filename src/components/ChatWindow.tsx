@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import { type ChatMessageEventType } from "@/domain/event";
+import { useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
 
@@ -28,6 +29,15 @@ export const ChatWindow = ({ myId }: ChatWindowProps) => {
   const addMessage = useCommunicationStore((s) => s.addMessage);
   const sendChatMessage = useEventStore((s) => s.sendChatMessage);
   const isConnected = useEventStore((s) => s.isConnected);
+  const { authMode, serverAiConfigured, setModalOpen } = useAiControlStore(
+    useShallow((s) => ({
+      authMode: s.authMode,
+      serverAiConfigured: s.serverAiConfigured,
+      setModalOpen: s.setModalOpen,
+    })),
+  );
+  const aiSleeping =
+    authMode === "denied" || (authMode !== "byok" && !serverAiConfigured);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -99,10 +109,29 @@ export const ChatWindow = ({ myId }: ChatWindowProps) => {
         aria-label="Conversation history"
       >
         {messages.length === 0 ? (
-          <p className="chat-empty">
-            Say hello to Orion or Nova, mention either name to talk directly, or
-            ask them both what they see.
-          </p>
+          <div className="chat-empty">
+            {aiSleeping ? (
+              <>
+                <p>
+                  Orion &amp; Nova are sleeping in public sandbox mode to avoid
+                  runaway API costs. You can chat with other visitors, or wake
+                  the agents with an owner passcode or your own Gemini key.
+                </p>
+                <button
+                  type="button"
+                  className="icon-btn chat-unlock-btn"
+                  onClick={() => setModalOpen(true)}
+                >
+                  Unlock AI Agents
+                </button>
+              </>
+            ) : (
+              <p>
+                Say hello to Orion or Nova, mention either name to talk
+                directly, or ask them both what they see.
+              </p>
+            )}
+          </div>
         ) : (
           messages.map((msg) => (
             <ChatMessage key={msg.id} message={msg} currentUserId={myId} />

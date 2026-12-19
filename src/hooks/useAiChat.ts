@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react";
 
 import { isAIAgentId } from "@/domain/aiAgent";
-import { generateAiChatMessage } from "@/lib/aiClient";
+import { fetchAiStatus, generateAiChatMessage } from "@/lib/aiClient";
 import { log } from "@/lib/log";
-import { worldWriteToken } from "@/lib/worldAuth";
 import { useAgentMemoryStore } from "@/stores/agentMemoryStore";
+import { isAiLoopAllowed, useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
 
@@ -12,8 +12,8 @@ import { pickRespondingAgentIds } from "./aiChatRouting";
 
 // Schedules AI text-chat replies shortly after this user sends a chat message.
 // Routes across all configured agents (mentions, group prompts, or round-robin)
-// and passes each agent's rolling long-term memory. Pending replies are keyed
-// to the human message id so unrelated agent chatter never cancels them.
+// and passes each agent's rolling long-term memory. Skips API calls cleanly
+// while AI is locked/sleeping in public sandbox mode.
 export const useAiChat = (myId: string) => {
   const messages = useCommunicationStore((s) => s.messages);
   const agents = useEventStore((s) => s.agents);
@@ -41,6 +41,13 @@ export const useAiChat = (myId: string) => {
       return;
     }
 
+    // Human chat counts as activity and wakes idle-paused AI.
+    useAiControlStore.getState().recordActivity();
+
+    if (!isAiLoopAllowed(useAiControlStore.getState())) {
+      return;
+    }
+
     // Already scheduled for this exact message (an unrelated re-render).
     if (scheduledForMessageId.current === lastMessage.id) return;
 
@@ -63,7 +70,12 @@ export const useAiChat = (myId: string) => {
         if (timersRef.current.size === 0) {
           scheduledForMessageId.current = null;
         }
-        if (inFlightAgentsRef.current.has(agentId)) return;
+        if (
+          inFlightAgentsRef.current.has(agentId) ||
+          !isAiLoopAllowed(useAiControlStore.getState())
+        ) {
+          return;
+        }
         inFlightAgentsRef.current.add(agentId);
         lastResponderIdRef.current = agentId;
 
@@ -76,7 +88,7 @@ export const useAiChat = (myId: string) => {
           const result = await generateAiChatMessage(
             messagesRef.current.slice(-10),
             agentId,
-            worldWriteToken(),
+            undefined,
             memorySummary,
           );
           if (!result.ok) {
@@ -84,6 +96,12 @@ export const useAiChat = (myId: string) => {
               agentId,
               reason: result.reason,
             });
+            if (
+              result.reason === "unauthorized" ||
+              result.reason === "rate-limited"
+            ) {
+              void fetchAiStatus();
+            }
           }
         } catch (error) {
           log.error("ai.chat", "Error getting AI response", {

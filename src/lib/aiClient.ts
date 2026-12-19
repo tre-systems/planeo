@@ -1,28 +1,87 @@
-// Typed client for the Worker's billable API routes. Each wrapper POSTs JSON
-// with the optional write token as a Bearer header and returns the server's
-// ActionResult envelope; transport failures collapse to "unavailable" so
-// callers handle exactly one failure shape.
+// Typed client for the Worker's AI, TTS, and auth-status routes. Attaches
+// runtime session credentials (owner bearer token and/or visitor BYOK Gemini
+// key) from aiControlStore so no paid secret ever needs to be baked into the
+// client bundle.
 import type { ActionResult } from "@/domain/actionResult";
 import type { AgentSelfState, ParsedAIResponse } from "@/domain/aiAction";
 import type { Message } from "@/domain/message";
+import {
+  getEffectiveBearerToken,
+  useAiControlStore,
+  type AiBudgetTelemetry,
+  type ClientAiAuthMode,
+} from "@/stores/aiControlStore";
+
+export interface AiStatusResponse {
+  authMode: ClientAiAuthMode;
+  requiresAuth: boolean;
+  serverAiConfigured: boolean;
+  serverTtsConfigured: boolean;
+  budget: AiBudgetTelemetry;
+}
+
+const buildAuthHeaders = (options: {
+  includeByok: boolean;
+  writeTokenOverride?: string | undefined;
+}): Record<string, string> => {
+  const state = useAiControlStore.getState();
+  const token = options.writeTokenOverride ?? getEffectiveBearerToken(state);
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (options.includeByok && state.byokApiKey) {
+    headers["X-Gemini-Api-Key"] = state.byokApiKey;
+  }
+  return headers;
+};
 
 const postAction = async <T>(
   path: string,
   body: unknown,
-  writeToken?: string,
+  options: { includeByok: boolean; writeTokenOverride?: string | undefined },
 ): Promise<ActionResult<T>> => {
   try {
     const response = await fetch(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(writeToken ? { Authorization: `Bearer ${writeToken}` } : {}),
+        ...buildAuthHeaders(options),
       },
       body: JSON.stringify(body),
     });
     return (await response.json()) as ActionResult<T>;
   } catch {
     return { ok: false, reason: "unavailable" };
+  }
+};
+
+export const fetchAiStatus = async (): Promise<AiStatusResponse | null> => {
+  try {
+    const response = await fetch("/api/ai/status", {
+      method: "GET",
+      headers: buildAuthHeaders({ includeByok: true }),
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+    const status = (await response.json()) as AiStatusResponse;
+    useAiControlStore.getState().applyStatus(status);
+    return status;
+  } catch {
+    return null;
+  }
+};
+
+export const verifyOwnerPasscode = async (
+  token: string,
+): Promise<{ ok: boolean }> => {
+  try {
+    const response = await fetch("/api/auth/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    return { ok: response.ok };
+  } catch {
+    return { ok: false };
   }
 };
 
@@ -36,7 +95,7 @@ export const generateAiActionAndChat = (
   postAction(
     "/api/ai/decision",
     { agentId, imageDataUrl, chatHistory, selfState },
-    writeToken,
+    { includeByok: true, writeTokenOverride: writeToken },
   );
 
 export const generateAiChatMessage = (
@@ -50,11 +109,11 @@ export const generateAiChatMessage = (
     memorySummary
       ? { agentId, chatHistory, memorySummary }
       : { agentId, chatHistory },
-    writeToken,
+    { includeByok: true, writeTokenOverride: writeToken },
   );
 
 export const synthesizeSpeechAction = (params: {
   text: string;
   userId: string;
 }): Promise<ActionResult<{ audioBase64: string }>> =>
-  postAction("/api/tts", params);
+  postAction("/api/tts", params, { includeByok: false });

@@ -316,3 +316,63 @@ test.describe("PWA & Assets", () => {
     expect(registered).toBe(true);
   });
 });
+
+test.describe("AI Cost Protection & Access Control", () => {
+  test("fails closed on billable AI and TTS endpoints by default", async ({
+    request,
+  }) => {
+    const statusRes = await request.get("/api/ai/status");
+    expect(statusRes.ok()).toBeTruthy();
+    const status = await statusRes.json();
+    expect(status.authMode).toBe("denied");
+    expect(status.requiresAuth).toBe(true);
+    expect(status.budget).toMatchObject({
+      aiHourlyLimit: 120,
+      aiDailyLimit: 400,
+      ttsHourlyLimit: 60,
+      ttsDailyLimit: 200,
+    });
+
+    const chatRes = await request.post("/api/ai/chat", {
+      data: {
+        agentId: "ai-agent-1",
+        chatHistory: [
+          {
+            id: "f47ac10b-58cc-4372-a567-0e02b2c3d499",
+            userId: "visitor",
+            text: "hello",
+            timestamp: Date.now(),
+          },
+        ],
+      },
+    });
+    expect(await chatRes.json()).toEqual({ ok: false, reason: "unauthorized" });
+
+    const ttsRes = await request.post("/api/tts", {
+      data: { text: "hello", userId: "ai-agent-1" },
+    });
+    expect(await ttsRes.json()).toEqual({ ok: false, reason: "unauthorized" });
+
+    const verifyRes = await request.post("/api/auth/verify", {
+      data: { token: "wrong-passcode" },
+    });
+    expect(verifyRes.status()).toBe(401);
+  });
+
+  test("recognizes BYOK key on status/Gemini routes while keeping TTS locked", async ({
+    request,
+  }) => {
+    const statusRes = await request.get("/api/ai/status", {
+      headers: { "X-Gemini-Api-Key": "AIzaSy-byok-demo-key" },
+    });
+    expect(statusRes.ok()).toBeTruthy();
+    const status = await statusRes.json();
+    expect(status.authMode).toBe("byok");
+
+    const ttsRes = await request.post("/api/tts", {
+      headers: { "X-Gemini-Api-Key": "AIzaSy-byok-demo-key" },
+      data: { text: "hello", userId: "ai-agent-1" },
+    });
+    expect(await ttsRes.json()).toEqual({ ok: false, reason: "unauthorized" });
+  });
+});

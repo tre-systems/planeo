@@ -1,6 +1,6 @@
 // The billable Gemini calls behind the Worker's /api/ai/* routes. Server-only:
 // bundled into the Worker by Wrangler, never by Vite.
-import { type GenerateContentConfig } from "@google/genai";
+import { ThinkingLevel, type GenerateContentConfig } from "@google/genai";
 import { z } from "zod";
 
 import {
@@ -25,16 +25,17 @@ import {
   aiResponseGeminiSchema,
   buildSituation,
 } from "./aiDecisionPrompt";
-import { agentDecisionTooSoon, aiCallBlocked } from "./aiGuard";
+import { agentDecisionTooSoon, consumeDurableBudget } from "./aiGuard";
 import {
   getGoogleAIClient,
   getActiveVisionModelName,
   generateTextCompletion,
 } from "./googleAI";
 
-// Length-capped: these actions are billable and any client can call them, so
-// an unbounded history array must not be able to inflate the prompt. The real
-// client sends at most the last 10 messages.
+import type { AiAuthResolution } from "./auth";
+
+// Length-capped: these routes are public endpoints, so an unbounded history
+// array must not be able to inflate the prompt.
 const ChatHistorySchema = z.array(MessageSchema).max(20);
 const ImageDataUrlSchema = z.string().startsWith("data:image/jpeg;base64,");
 
@@ -72,20 +73,29 @@ export const generateAiChatMessage = async (
   env: Env,
   chatHistory: Message[],
   aiUserId: string,
-  writeToken?: string,
+  auth: AiAuthResolution,
   memorySummary?: string,
 ): Promise<ActionResult<Message>> => {
-  // Validate before the guard so an invalid request can't burn a budget slot.
+  // Validate before budget accounting so an invalid request can't burn a slot.
   const validated = ChatHistorySchema.safeParse(chatHistory);
   if (!validated.success || !aiUserId) {
     log.warn("ai.chat", "Invalid input to generateAiChatMessage");
     return actionError("invalid-input");
   }
 
-  const blocked = aiCallBlocked(writeToken);
-  if (blocked) {
-    log.warn("ai.chat", "Refusing AI chat call", { reason: blocked });
-    return actionError(blocked);
+  if (auth.mode === "denied") {
+    log.warn("ai.chat", "Refusing AI chat call", { reason: "unauthorized" });
+    return actionError("unauthorized");
+  }
+
+  // Server-billed calls count against the Durable Object's exact hourly/daily
+  // caps; BYOK calls spend only on the visitor's own Gemini key.
+  if (auth.mode !== "byok") {
+    const allowed = await consumeDurableBudget(env, "ai");
+    if (!allowed) {
+      log.warn("ai.chat", "Refusing AI chat call", { reason: "rate-limited" });
+      return actionError("rate-limited");
+    }
   }
 
   const agentName = senderDisplayName({ userId: aiUserId });
@@ -102,9 +112,11 @@ export const generateAiChatMessage = async (
       .join("\n") + `\n${agentName}:`;
 
   try {
-    const aiResponseText = await generateTextCompletion(prompt, {
-      systemInstruction,
-    });
+    const aiResponseText = await generateTextCompletion(
+      prompt,
+      { systemInstruction },
+      auth.byokApiKey,
+    );
 
     if (aiResponseText && aiResponseText.trim()) {
       const aiMessage: Message = {
@@ -134,7 +146,7 @@ export const generateAiActionAndChat = async (
   imageDataUrl: string,
   chatHistory: Message[],
   selfState: AgentSelfState,
-  writeToken?: string,
+  auth: AiAuthResolution,
 ): Promise<ActionResult<ParsedAIResponse>> => {
   // Validate before the guards so an invalid request can't burn a budget
   // slot or the agent's cadence window.
@@ -152,10 +164,11 @@ export const generateAiActionAndChat = async (
     return actionError("invalid-input");
   }
 
-  const blocked = aiCallBlocked(writeToken);
-  if (blocked) {
-    log.warn("ai.action", "Refusing AI decision call", { reason: blocked });
-    return actionError(blocked);
+  if (auth.mode === "denied") {
+    log.warn("ai.action", "Refusing AI decision call", {
+      reason: "unauthorized",
+    });
+    return actionError("unauthorized");
   }
 
   if (agentDecisionTooSoon(aiAgentId)) {
@@ -163,6 +176,16 @@ export const generateAiActionAndChat = async (
       agent: aiAgentId,
     });
     return actionError("rate-limited");
+  }
+
+  if (auth.mode !== "byok") {
+    const allowed = await consumeDurableBudget(env, "ai");
+    if (!allowed) {
+      log.warn("ai.action", "Refusing AI decision call", {
+        reason: "rate-limited",
+      });
+      return actionError("rate-limited");
+    }
   }
 
   const agent = getAIAgentById(aiAgentId);
@@ -184,19 +207,17 @@ export const generateAiActionAndChat = async (
     },
   ];
 
-  // @google/genai takes model parameters under `config` (the old SDK's
-  // top-level `generationConfig` field is silently ignored).
+  // Minimal thinking keeps latency sub-second and stops hidden thinking tokens
+  // from inflating output token spend on the 5 s vision loop.
   const config: GenerateContentConfig = {
     systemInstruction: agentSystemInstruction,
     temperature: 0.4,
     topP: 0.7,
     topK: 20,
     candidateCount: 1,
-    // Enough headroom that the JSON object never truncates mid-structure —
-    // a cut-off response fails parsing and wastes the whole billable call.
     maxOutputTokens: 320,
+    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     responseMimeType: "application/json",
-    // Constrained decoding: the model cannot emit fences or malformed JSON.
     responseSchema: aiResponseGeminiSchema,
   };
 
@@ -206,10 +227,13 @@ export const generateAiActionAndChat = async (
     config,
   };
 
-  log.debug("ai.action", "Requesting decision", { agent: agentDisplayName });
+  log.debug("ai.action", "Requesting decision", {
+    agent: agentDisplayName,
+    authMode: auth.mode,
+  });
 
   try {
-    const genAI = getGoogleAIClient();
+    const genAI = getGoogleAIClient(auth.byokApiKey);
     const result = await retry(() => genAI.models.generateContent(request), {
       attempts: 2,
     });
@@ -220,8 +244,6 @@ export const generateAiActionAndChat = async (
       return actionError("unavailable");
     }
 
-    // responseSchema guarantees raw JSON (no fences); the try/catch stays as
-    // the boundary check.
     let parsedJson;
     try {
       parsedJson = JSON.parse(aiResponseText.trim());

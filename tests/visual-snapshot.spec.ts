@@ -33,6 +33,18 @@ test.describe("Visual Snapshots", () => {
       fullPage: true,
     });
 
+    await page.getByRole("button", { name: /AI Sleeping/i }).click();
+    await expect(
+      page.getByRole("heading", { name: "AI Agents & Voice" }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: "test-results/ai-access-modal.png",
+      fullPage: true,
+    });
+    await page
+      .getByRole("button", { name: /Close AI access settings/i })
+      .click();
+
     const canvas = page.locator("canvas");
     await expect(canvas).toBeVisible();
   });

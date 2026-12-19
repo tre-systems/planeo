@@ -1,6 +1,10 @@
 // Server-only: bundled into the Worker by Wrangler, never by Vite — nothing
 // under src/server/ may be imported from client code.
-import { GoogleGenAI, type GenerateContentConfig } from "@google/genai";
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  type GenerateContentConfig,
+} from "@google/genai";
 
 import { log } from "../lib/log";
 import { retry } from "../lib/retry";
@@ -16,8 +20,13 @@ interface GoogleAIError extends Error {
   };
 }
 
-// Lazily creates and caches a single GoogleGenAI client from GOOGLE_AI_API_KEY.
-export const getGoogleAIClient = (): GoogleGenAI => {
+// Returns a request-scoped GoogleGenAI client when a visitor supplies a BYOK
+// key (never cached in module state), or the lazily cached server singleton
+// keyed by GOOGLE_AI_API_KEY.
+export const getGoogleAIClient = (apiKeyOverride?: string): GoogleGenAI => {
+  if (apiKeyOverride) {
+    return new GoogleGenAI({ apiKey: apiKeyOverride });
+  }
   if (genAIClient) {
     return genAIClient;
   }
@@ -31,16 +40,17 @@ export const getGoogleAIClient = (): GoogleGenAI => {
   return genAIClient;
 };
 
-// Active model names. Defaults target Gemini 3.1 Flash-Lite — the cheapest
-// current multimodal tier, right for a high-volume agent loop. Override per
+// Active model names. Defaults target Gemini 3.5 Flash-Lite — Google's current
+// GA low-latency multimodal tier for high-frequency agent loops. Override per
 // deployment via env (GOOGLE_TEXT_MODEL / GOOGLE_VISION_MODEL) so model churn
-// never needs a code change: Google retires model ids aggressively (every 1.5
-// and 2.0 id now 404s).
+// never needs a code change.
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
 const getActiveTextModelName = (): string =>
-  process.env["GOOGLE_TEXT_MODEL"] || "gemini-3.1-flash-lite";
+  process.env["GOOGLE_TEXT_MODEL"] || DEFAULT_GEMINI_MODEL;
 
 export const getActiveVisionModelName = (): string =>
-  process.env["GOOGLE_VISION_MODEL"] || "gemini-3.1-flash-lite";
+  process.env["GOOGLE_VISION_MODEL"] || DEFAULT_GEMINI_MODEL;
 
 type AIConfigOverrides = Partial<GenerateContentConfig>;
 
@@ -49,14 +59,16 @@ type AIConfigOverrides = Partial<GenerateContentConfig>;
 export const generateTextCompletion = async (
   prompt: string,
   configOverrides?: AIConfigOverrides,
+  apiKeyOverride?: string,
 ): Promise<string | undefined> => {
   try {
-    const genAI: GoogleGenAI = getGoogleAIClient();
+    const genAI: GoogleGenAI = getGoogleAIClient(apiKeyOverride);
     const model = getActiveTextModelName();
 
     // @google/genai takes model parameters under `config` (the old
     // @google/generative-ai SDK's top-level `generationConfig`/`safetySettings`
-    // fields are silently ignored).
+    // fields are silently ignored). Minimal thinking keeps latency and billed
+    // output tokens bounded on Gemini 3.x models.
     const baseConfig: GenerateContentConfig = {
       temperature: 0.5,
       topP: 0.8,
@@ -65,6 +77,7 @@ export const generateTextCompletion = async (
       presencePenalty: 0.6,
       candidateCount: 1,
       maxOutputTokens: 150,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     };
 
     const request = {

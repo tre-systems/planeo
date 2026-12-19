@@ -50,6 +50,22 @@ type Subscriber = {
   pendingWrites: number;
 };
 
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * ONE_HOUR_MS;
+
+export interface BudgetConsumeResult {
+  allowed: boolean;
+  hourlyUsed: number;
+  dailyUsed: number;
+}
+
+export interface BudgetStatusSnapshot {
+  aiHourly: number;
+  aiDaily: number;
+  ttsHourly: number;
+  ttsDaily: number;
+}
+
 export class EventHub extends DurableObject<Env> {
   private readonly eyes = new Map<string, EyeUpdateType>();
   private readonly boxes = new Map<string, BoxEventType>();
@@ -70,6 +86,87 @@ export class EventHub extends DurableObject<Env> {
     this.numberOfBoxes = parseConfigInt(env.NUMBER_OF_BOXES, 5);
     this.totalAgents = parseConfigInt(env.TOTAL_AGENTS, 0);
     this.agentsConfig = env.AI_AGENTS_CONFIG || undefined;
+    ctx.blockConcurrencyWhile(async () => {
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS usage_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind TEXT NOT NULL,
+          ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_log_kind_ts
+          ON usage_log(kind, ts);
+      `);
+    });
+  }
+
+  // --- Durable SQLite budget accounting (exact across isolates & cold starts)
+
+  consumeBudget(
+    kind: "ai" | "tts",
+    hourlyLimit: number,
+    dailyLimit: number,
+  ): BudgetConsumeResult {
+    const now = Date.now();
+    const hourCutoff = now - ONE_HOUR_MS;
+    const dayCutoff = now - ONE_DAY_MS;
+
+    this.ctx.storage.sql.exec("DELETE FROM usage_log WHERE ts < ?", dayCutoff);
+
+    const hourlyUsed =
+      this.ctx.storage.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM usage_log WHERE kind = ? AND ts >= ?",
+          kind,
+          hourCutoff,
+        )
+        .one()?.count ?? 0;
+    const dailyUsed =
+      this.ctx.storage.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM usage_log WHERE kind = ? AND ts >= ?",
+          kind,
+          dayCutoff,
+        )
+        .one()?.count ?? 0;
+
+    if (hourlyUsed >= hourlyLimit || dailyUsed >= dailyLimit) {
+      return { allowed: false, hourlyUsed, dailyUsed };
+    }
+
+    this.ctx.storage.sql.exec(
+      "INSERT INTO usage_log (kind, ts) VALUES (?, ?)",
+      kind,
+      now,
+    );
+    return {
+      allowed: true,
+      hourlyUsed: hourlyUsed + 1,
+      dailyUsed: dailyUsed + 1,
+    };
+  }
+
+  getBudgetStatus(): BudgetStatusSnapshot {
+    const now = Date.now();
+    const hourCutoff = now - ONE_HOUR_MS;
+    const dayCutoff = now - ONE_DAY_MS;
+
+    this.ctx.storage.sql.exec("DELETE FROM usage_log WHERE ts < ?", dayCutoff);
+
+    const count = (kind: "ai" | "tts", since: number): number =>
+      this.ctx.storage.sql
+        .exec<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM usage_log WHERE kind = ? AND ts >= ?",
+          kind,
+          since,
+        )
+        .one()?.count ?? 0;
+
+    return {
+      aiHourly: count("ai", hourCutoff),
+      aiDaily: count("ai", dayCutoff),
+      ttsHourly: count("tts", hourCutoff),
+      ttsDaily: count("tts", dayCutoff),
+    };
   }
 
   async fetch(request: Request): Promise<Response> {

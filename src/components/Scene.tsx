@@ -15,6 +15,7 @@ import { EYE_Y_POSITION, GROUND_Y_POSITION } from "@/domain/sceneConstants";
 import { useEventSource } from "@/hooks/useEventSource";
 import { useEyePositionReporting } from "@/hooks/useEyePositionReporting";
 import { SimulationTick } from "@/hooks/useSimulationTick";
+import { useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
 // Keyboard + touch movement state, keyed lowercase so WASD works regardless of
@@ -115,6 +116,10 @@ const CanvasContent = ({
         targetRotation.current -= rotationSpeedFactor;
         didInput = true;
       }
+    }
+
+    if (didInput) {
+      useAiControlStore.getState().recordActivity();
     }
 
     currentVelocity.current.lerp(targetVelocity.current, acceleration);

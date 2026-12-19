@@ -357,7 +357,7 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  max-width: calc(100vw - 88px);
+  max-width: calc(100vw - 136px);
   pointer-events: none;
 }
 
@@ -392,6 +392,43 @@ body {
   color: var(--text-muted);
 }
 
+.ai-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.status-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-block-size: max(30px, var(--target-size));
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-solid);
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.status-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-elevated);
+}
+
+.status-btn--active {
+  border-color: var(--border-accent);
+}
+
 .controls-pill {
   display: inline-flex;
   align-items: center;
@@ -418,7 +455,7 @@ body {
   display: none;
   position: fixed;
   left: var(--hud-left);
-  bottom: calc(var(--hud-bottom) + 52px);
+  bottom: calc(var(--hud-bottom) + 100px);
   z-index: 900;
   gap: 6px;
   flex-direction: column;
@@ -630,6 +667,16 @@ body {
   font-size: 0.84rem;
   line-height: 1.5;
   text-wrap: pretty;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-unlock-btn {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border-color: var(--border-accent);
+  color: var(--accent);
 }
 
 .chat-msg {
@@ -872,4 +919,150 @@ body {
   font-size: 0.92rem;
   line-height: 1.5;
   color: var(--text-muted);
+}
+
+/* --- Native <dialog> AI Access & Cost Protection Modal -------------------- */
+
+.ai-dialog {
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  max-width: min(500px, calc(100vw - 24px));
+  width: 100%;
+  color: var(--text-primary);
+}
+
+.ai-dialog::backdrop {
+  background: rgba(2, 6, 8, 0.72);
+  backdrop-filter: blur(6px);
+}
+
+.ai-dialog-card {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-accent);
+  background: var(--surface-solid);
+  background: rgba(7, 13, 16, 0.95);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ai-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ai-dialog-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.ai-dialog-title {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.ai-dialog-copy {
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.ai-status-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-status-label {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-primary);
+}
+
+.ai-budget-line {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.ai-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ai-field-label {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ai-field-hint {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.ai-field-hint code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-primary);
+}
+
+.ai-link {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+.ai-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-secondary-btn {
+  min-inline-size: 76px;
+  min-block-size: max(38px, var(--target-size));
+  padding: 8px 12px;
+  font-weight: 600;
+}
+
+.ai-feedback {
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.ai-feedback--ok {
+  color: var(--accent);
+}
+
+.ai-feedback--error {
+  color: var(--accent-error);
+}
+
+.ai-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
 }

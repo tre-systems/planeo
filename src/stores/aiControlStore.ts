@@ -1,0 +1,176 @@
+// Runtime AI access, BYOK key, budget telemetry, and idle-pause state.
+// Credentials live in sessionStorage only (never baked into client bundles and
+// never persisted across browser sessions).
+import { create } from "zustand";
+
+import { worldWriteToken } from "@/lib/worldAuth";
+
+export type ClientAiAuthMode = "owner" | "byok" | "open" | "denied";
+
+export interface AiBudgetTelemetry {
+  aiHourly: number;
+  aiHourlyLimit: number;
+  aiDaily: number;
+  aiDailyLimit: number;
+  ttsHourly: number;
+  ttsHourlyLimit: number;
+  ttsDaily: number;
+  ttsDailyLimit: number;
+}
+
+export const IDLE_PAUSE_MS = 5 * 60 * 1000;
+
+const OWNER_TOKEN_KEY = "planeo.ownerToken";
+const BYOK_KEY_STORAGE = "planeo.byokApiKey";
+
+const readSession = (key: string): string => {
+  try {
+    if (typeof sessionStorage === "undefined") return "";
+    return sessionStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+const writeSession = (key: string, value: string): void => {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (value) sessionStorage.setItem(key, value);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Ignore restricted storage environments.
+  }
+};
+
+export interface AiControlState {
+  authMode: ClientAiAuthMode;
+  requiresAuth: boolean;
+  serverAiConfigured: boolean;
+  serverTtsConfigured: boolean;
+  statusLoaded: boolean;
+  budget: AiBudgetTelemetry | null;
+  ownerToken: string;
+  byokApiKey: string;
+  isPaused: boolean;
+  isIdlePaused: boolean;
+  lastActivityAt: number;
+  isModalOpen: boolean;
+}
+
+interface AiControlActions {
+  recordActivity: (now?: number) => void;
+  checkIdle: (now?: number) => void;
+  togglePaused: () => void;
+  setModalOpen: (open: boolean) => void;
+  setOwnerToken: (token: string) => void;
+  setByokApiKey: (apiKey: string) => void;
+  clearCredentials: () => void;
+  applyStatus: (status: {
+    authMode: ClientAiAuthMode;
+    requiresAuth: boolean;
+    serverAiConfigured: boolean;
+    serverTtsConfigured: boolean;
+    budget: AiBudgetTelemetry;
+  }) => void;
+}
+
+export const isAiLoopAllowed = (
+  state: Pick<
+    AiControlState,
+    "authMode" | "serverAiConfigured" | "isPaused" | "isIdlePaused"
+  >,
+): boolean => {
+  if (state.isPaused || state.isIdlePaused) return false;
+  if (state.authMode === "byok") return true;
+  if (state.authMode === "owner" || state.authMode === "open") {
+    return state.serverAiConfigured;
+  }
+  return false;
+};
+
+export const canUseServerTts = (
+  state: Pick<AiControlState, "authMode" | "serverTtsConfigured">,
+): boolean =>
+  state.serverTtsConfigured &&
+  (state.authMode === "owner" || state.authMode === "open");
+
+export const getEffectiveBearerToken = (
+  state: Pick<AiControlState, "ownerToken">,
+): string | undefined => state.ownerToken || worldWriteToken();
+
+export const useAiControlStore = create<AiControlState & AiControlActions>()(
+  (set, get) => ({
+    authMode: "denied",
+    requiresAuth: true,
+    serverAiConfigured: false,
+    serverTtsConfigured: false,
+    statusLoaded: false,
+    budget: null,
+    ownerToken: readSession(OWNER_TOKEN_KEY),
+    byokApiKey: readSession(BYOK_KEY_STORAGE),
+    isPaused: false,
+    isIdlePaused: false,
+    lastActivityAt: Date.now(),
+    isModalOpen: false,
+
+    recordActivity: (now = Date.now()) => {
+      const state = get();
+      if (state.isIdlePaused || now - state.lastActivityAt > 1000) {
+        set({ lastActivityAt: now, isIdlePaused: false });
+      }
+    },
+
+    checkIdle: (now = Date.now()) => {
+      const state = get();
+      if (!state.isIdlePaused && now - state.lastActivityAt >= IDLE_PAUSE_MS) {
+        set({ isIdlePaused: true });
+      }
+    },
+
+    togglePaused: () =>
+      set((state) => ({
+        isPaused: !state.isPaused,
+        isIdlePaused: false,
+        lastActivityAt: Date.now(),
+      })),
+
+    setModalOpen: (open) => set({ isModalOpen: open }),
+
+    setOwnerToken: (token) => {
+      const trimmed = token.trim();
+      writeSession(OWNER_TOKEN_KEY, trimmed);
+      set({
+        ownerToken: trimmed,
+        isIdlePaused: false,
+        lastActivityAt: Date.now(),
+      });
+    },
+
+    setByokApiKey: (apiKey) => {
+      const trimmed = apiKey.trim();
+      writeSession(BYOK_KEY_STORAGE, trimmed);
+      set({
+        byokApiKey: trimmed,
+        authMode: trimmed ? "byok" : get().authMode,
+        isIdlePaused: false,
+        lastActivityAt: Date.now(),
+      });
+    },
+
+    clearCredentials: () => {
+      writeSession(OWNER_TOKEN_KEY, "");
+      writeSession(BYOK_KEY_STORAGE, "");
+      set({ ownerToken: "", byokApiKey: "", authMode: "denied" });
+    },
+
+    applyStatus: (status) =>
+      set({
+        authMode: status.authMode,
+        requiresAuth: status.requiresAuth,
+        serverAiConfigured: status.serverAiConfigured,
+        serverTtsConfigured: status.serverTtsConfigured,
+        budget: status.budget,
+        statusLoaded: true,
+      }),
+  }),
+);

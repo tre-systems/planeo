@@ -13,12 +13,12 @@ import {
   AGENT_VIEW_HEIGHT as CAPTURE_HEIGHT,
 } from "@/domain/realtimeConstants";
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
-import { generateAiActionAndChat } from "@/lib/aiClient";
+import { fetchAiStatus, generateAiActionAndChat } from "@/lib/aiClient";
 import { postWorldEvent } from "@/lib/eventEgress";
 import { log } from "@/lib/log";
 import { roundArray } from "@/lib/utils";
-import { worldWriteToken } from "@/lib/worldAuth";
 import { useAgentMemoryStore } from "@/stores/agentMemoryStore";
+import { isAiLoopAllowed, useAiControlStore } from "@/stores/aiControlStore";
 import { useAIVisionStore } from "@/stores/aiVisionStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
@@ -182,7 +182,6 @@ export const useAIAgentController = (myId: string) => {
           imageDataUrl,
           chatHistory,
           selfState,
-          worldWriteToken(),
         );
 
         if (!decision.ok) {
@@ -191,12 +190,13 @@ export const useAIAgentController = (myId: string) => {
             reason: decision.reason,
           });
           // A refusal will keep refusing — stop hammering the billable
-          // surface until the situation can have changed.
+          // surface and refresh live status/budget telemetry.
           if (
             decision.reason === "unauthorized" ||
             decision.reason === "rate-limited"
           ) {
             lastDecisionTime.current[agentId] = Date.now() + REFUSAL_BACKOFF_MS;
+            void fetchAiStatus();
           }
           return;
         }
@@ -290,9 +290,14 @@ export const useAIAgentController = (myId: string) => {
       const currentAgents = agentsRef.current;
       if (!isHostRef.current || currentAgents.length === 0) return;
 
+      const aiControl = useAiControlStore.getState();
+      aiControl.checkIdle(now);
+      const allowDecisions = isAiLoopAllowed(useAiControlStore.getState());
+
       for (const agent of currentAgents) {
         if (agent.id === myId) continue;
 
+        // Always render local POV thumbnails on the host (zero API cost).
         if (
           now - (lastVisualUpdateTime.current[agent.id] || 0) >
           VISUAL_UPDATE_INTERVAL_MS
@@ -302,8 +307,9 @@ export const useAIAgentController = (myId: string) => {
         }
 
         if (
+          allowDecisions &&
           now - (lastDecisionTime.current[agent.id] || 0) >
-          DECISION_MAKING_INTERVAL_MS
+            DECISION_MAKING_INTERVAL_MS
         ) {
           if (!decisionProcessingLock.current.has(agent.id)) {
             handleAIDecisionAndAction(agent.id);

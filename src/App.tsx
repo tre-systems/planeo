@@ -1,11 +1,13 @@
 import { nanoid } from "nanoid";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { AiAccessModal } from "@/components/AiAccessModal";
 import { ChatToggleButton } from "@/components/ChatToggleButton";
 import { ChatWindow } from "@/components/ChatWindow";
 import Scene from "@/components/Scene";
 import { useAiChat } from "@/hooks/useAiChat";
 import { useEyesDataSynchronizer } from "@/hooks/useEyesDataSynchronizer";
+import { fetchAiStatus } from "@/lib/aiClient";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
 const HomePage = () => {
@@ -17,6 +19,10 @@ const HomePage = () => {
 
   useAiChat(myId);
   useEyesDataSynchronizer(myId);
+
+  useEffect(() => {
+    void fetchAiStatus();
+  }, []);
 
   return (
     <div className="app-shell">
@@ -33,6 +39,7 @@ const HomePage = () => {
       <div className="chat-drawer" hidden={!isStarted || !isChatVisible}>
         <ChatWindow myId={myId} />
       </div>
+      <AiAccessModal />
     </div>
   );
 };

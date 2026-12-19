@@ -120,8 +120,8 @@ digraph PlaneoSystemOverview {
       labelloc=t, labeljust=l,
       color="#b9d8ff", fillcolor="#f5faff", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    gemini [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Gemini</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">gemini-3.1-flash-lite (vision + text, env-overridable)</FONT></TD></TR></TABLE>>];
-    gtts [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Cloud TTS</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">REST · Chirp3-HD voices</FONT></TD></TR></TABLE>>];
+    gemini [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Gemini</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">gemini-3.5-flash-lite (minimal thinking, BYOK or owner)</FONT></TD></TR></TABLE>>];
+    gtts [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Cloud TTS</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">REST · Chirp3-HD · Edge Cache + DO caps</FONT></TD></TR></TABLE>>];
   }
 
   transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">GET /api/events  (SSE)</FONT></TD></TR></TABLE>>, lhead=cluster_worker];

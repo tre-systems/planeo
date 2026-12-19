@@ -4,6 +4,7 @@ import { isAIAgentId, senderDisplayName } from "@/domain/aiAgent";
 import type { Message } from "@/domain/message";
 import { synthesizeSpeechAction } from "@/lib/aiClient";
 import { log } from "@/lib/log";
+import { canUseServerTts, useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
 const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
@@ -27,9 +28,24 @@ const formatTime = (timestamp: number): string => {
   }
 };
 
+// Deterministic pitch per speaker for free local Web Speech fallback.
+const speakerPitch = (userId: string): number => {
+  let hash = 0;
+  for (let i = 0; i < userId.length; i++) {
+    hash = (hash * 31 + userId.charCodeAt(i)) | 0;
+  }
+  return 0.85 + (Math.abs(hash) % 35) / 100;
+};
+
+const supportsBrowserSpeech = (): boolean =>
+  typeof window !== "undefined" &&
+  "speechSynthesis" in window &&
+  typeof SpeechSynthesisUtterance !== "undefined";
+
 export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioSrcRef = useRef<string | null>(null);
+  const usingBrowserSpeechRef = useRef(false);
   const didAutoAttemptRef = useRef(false);
   const mountedRef = useRef(true);
   const isSpeechMuted = useCommunicationStore((s) => s.isSpeechMuted);
@@ -48,7 +64,41 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
       audioRef.current.src = "";
       audioRef.current = null;
     }
+    if (usingBrowserSpeechRef.current && supportsBrowserSpeech()) {
+      window.speechSynthesis.cancel();
+      usingBrowserSpeechRef.current = false;
+    }
   }, []);
+
+  const playBrowserFallback = useCallback((): boolean => {
+    if (!supportsBrowserSpeech()) return false;
+    stopAudio();
+    const utterance = new SpeechSynthesisUtterance(message.text);
+    utterance.pitch = speakerPitch(message.userId);
+    utterance.rate = 1.0;
+    usingBrowserSpeechRef.current = true;
+
+    utterance.onstart = () => {
+      if (mountedRef.current) setSpeechStatus("playing");
+    };
+    utterance.onend = () => {
+      usingBrowserSpeechRef.current = false;
+      if (mountedRef.current) setSpeechStatus("played");
+    };
+    utterance.onerror = () => {
+      usingBrowserSpeechRef.current = false;
+      if (mountedRef.current) setSpeechStatus("blocked");
+    };
+
+    try {
+      window.speechSynthesis.speak(utterance);
+      setSpeechStatus("playing");
+      return true;
+    } catch {
+      usingBrowserSpeechRef.current = false;
+      return false;
+    }
+  }, [message.text, message.userId, stopAudio]);
 
   const playFromSrc = useCallback(
     async (src: string) => {
@@ -80,7 +130,6 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
           setSpeechStatus("playing");
         }
       } catch (playError) {
-        // play() rejects when browser autoplay blocks un-gestured audio.
         if (mountedRef.current && audioRef.current === audio) {
           log.warn("chat-tts", "Audio play() promise rejected", {
             error: String(playError),
@@ -93,41 +142,61 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
     [stopAudio],
   );
 
-  const synthesizeAndPlay = useCallback(async () => {
-    if (audioSrcRef.current) {
-      await playFromSrc(audioSrcRef.current);
-      return;
-    }
-
-    setSpeechStatus("synthesizing");
-    try {
-      const result = await synthesizeSpeechAction({
-        text: message.text,
-        userId: message.userId,
-      });
-
-      if (!mountedRef.current) return;
-
-      if (!result.ok) {
-        log.warn("chat-tts", "Synthesis refused/failed", {
-          reason: result.reason,
-        });
-        setSpeechStatus("error");
+  const synthesizeAndPlay = useCallback(
+    async (isManual: boolean) => {
+      if (audioSrcRef.current) {
+        await playFromSrc(audioSrcRef.current);
         return;
       }
 
-      const src = `data:audio/mp3;base64,${result.value.audioBase64}`;
-      audioSrcRef.current = src;
-      await playFromSrc(src);
-    } catch (error) {
-      if (mountedRef.current) {
-        log.error("chat-tts", "Failed to synthesize speech", {
-          error: String(error),
-        });
-        setSpeechStatus("error");
+      // Only call server-billed Chirp3-HD TTS when owner/open auth is active
+      // and server credentials exist; otherwise use free browser speech.
+      const serverTtsAllowed = canUseServerTts(useAiControlStore.getState());
+      if (!serverTtsAllowed) {
+        if (isManual) {
+          if (!playBrowserFallback()) setSpeechStatus("error");
+        } else {
+          // Stay quiet in unauthenticated public sandbox unless clicked.
+          setSpeechStatus("idle");
+        }
+        return;
       }
-    }
-  }, [message.text, message.userId, playFromSrc]);
+
+      setSpeechStatus("synthesizing");
+      try {
+        const result = await synthesizeSpeechAction({
+          text: message.text,
+          userId: message.userId,
+        });
+
+        if (!mountedRef.current) return;
+
+        if (!result.ok) {
+          log.warn("chat-tts", "Synthesis refused/failed", {
+            reason: result.reason,
+          });
+          if (!playBrowserFallback()) {
+            setSpeechStatus("error");
+          }
+          return;
+        }
+
+        const src = `data:audio/mp3;base64,${result.value.audioBase64}`;
+        audioSrcRef.current = src;
+        await playFromSrc(src);
+      } catch (error) {
+        if (mountedRef.current) {
+          log.error("chat-tts", "Failed to synthesize speech", {
+            error: String(error),
+          });
+          if (!playBrowserFallback()) {
+            setSpeechStatus("error");
+          }
+        }
+      }
+    },
+    [message.text, message.userId, playBrowserFallback, playFromSrc],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -140,7 +209,7 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
   useEffect(() => {
     if (!canSpeak || isSpeechMuted || didAutoAttemptRef.current) return;
     didAutoAttemptRef.current = true;
-    void synthesizeAndPlay();
+    void synthesizeAndPlay(false);
     return () => {
       stopAudio();
     };
@@ -152,7 +221,7 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
       setSpeechStatus("played");
       return;
     }
-    void synthesizeAndPlay();
+    void synthesizeAndPlay(true);
   };
 
   const senderClass = isMyMessage

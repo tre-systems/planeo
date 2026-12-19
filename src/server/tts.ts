@@ -1,5 +1,10 @@
 // Google Cloud TTS behind the Worker's /api/tts route. Server-only: bundled
 // into the Worker by Wrangler, never by Vite.
+//
+// Protected by the same auth policy as /api/ai/* (no anonymous Chirp3-HD
+// billing), deduplicated across viewers via Cloudflare Edge Cache keyed by
+// SHA-256(voiceName + text), and capped globally in the EventHub DO SQLite
+// budget ledger.
 import { z } from "zod";
 
 import {
@@ -7,17 +12,16 @@ import {
   actionOk,
   type ActionResult,
 } from "../domain/actionResult";
-import { parseConfigInt } from "../domain/config";
 import { log } from "../lib/log";
 import { retry } from "../lib/retry";
 
+import { consumeDurableBudget } from "./aiGuard";
 import { getGoogleAccessToken } from "./googleAuth";
 
-// Google Cloud Text-to-Speech via the REST API (the gRPC @google-cloud/* client
-// does not run on the Cloudflare Workers runtime). Auth is a service-account
-// OAuth token minted in googleAuth.ts.
+import type { AiAuthResolution } from "./auth";
 
 const TTS_ENDPOINT = "https://texttospeech.googleapis.com/v1/text:synthesize";
+const TTS_CACHE_TTL_SECONDS = 86_400;
 
 const chirp3Voices = [
   "en-GB-Chirp3-HD-Aoede",
@@ -46,9 +50,6 @@ const chirp3Voices = [
   "en-US-Chirp3-HD-Zephyr",
 ];
 
-// The voice is always derived from userId (deterministic hash below) — a
-// caller-supplied voice name would be attack surface on a billable action
-// (premium tiers bill at multiples of Chirp pricing).
 const SynthesizeSpeechParamsSchema = z.object({
   text: z.string().min(1, "Text cannot be empty.").max(1000, "Text too long."),
   userId: z.string().min(1, "User ID cannot be empty."),
@@ -69,6 +70,21 @@ const getVoiceForUser = (userId: string): string => {
   const voiceIndex = Math.abs(hash) % chirp3Voices.length;
   return chirp3Voices[voiceIndex];
 };
+
+const sha256Hex = async (input: string): Promise<string> => {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(input),
+  );
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+};
+
+const getEdgeCache = (): Cache | undefined =>
+  typeof caches !== "undefined"
+    ? (caches as unknown as { default?: Cache }).default
+    : undefined;
 
 const performSynthesis = async (
   text: string,
@@ -96,7 +112,6 @@ const performSynthesis = async (
             `TTS ${res.status}: ${(await res.text()).slice(0, 200)}`,
           );
         }
-        // The REST API returns audioContent already base64-encoded.
         const data = (await res.json()) as { audioContent?: string };
         if (!data.audioContent) throw new Error("No audio content");
         return data.audioContent;
@@ -110,30 +125,16 @@ const performSynthesis = async (
   }
 };
 
-// Global TTS spend guard: a rolling one-hour window of synthesis timestamps.
-// Every call is billable, and this action is otherwise reachable by any client,
-// so cap the worst case. In-memory state is exact on a single server (the
-// laptop/self-host case) and best-effort per isolate on Workers — a budget
-// circuit-breaker, not an auth boundary.
-const TTS_RATE_WINDOW_MS = 60 * 60 * 1000;
-const ttsCallTimes: number[] = [];
-
-const ttsRateLimited = (): boolean => {
-  // parseConfigInt (not parseInt): a malformed value would yield NaN, and
-  // `length >= NaN` is always false — the budget would silently be unlimited.
-  const limit = parseConfigInt(process.env["RATE_LIMIT_TTS_HOURLY"], 240);
-  const cutoff = Date.now() - TTS_RATE_WINDOW_MS;
-  while (ttsCallTimes.length > 0 && ttsCallTimes[0] < cutoff) {
-    ttsCallTimes.shift();
-  }
-  if (ttsCallTimes.length >= limit) return true;
-  ttsCallTimes.push(Date.now());
-  return false;
-};
-
 export const synthesizeSpeech = async (
+  env: Env,
+  ctx: ExecutionContext,
   params: SynthesizeSpeechParams,
+  auth: AiAuthResolution,
 ): Promise<SynthesizeSpeechResult> => {
+  if (auth.mode !== "owner" && auth.mode !== "open") {
+    return actionError("unauthorized");
+  }
+
   const ttsEnabled = process.env["TTS_ENABLED"] !== "false";
   if (!ttsEnabled) {
     return actionError("unavailable");
@@ -147,15 +148,45 @@ export const synthesizeSpeech = async (
     return actionError("invalid-input");
   }
 
-  // Only a valid request may consume a budget slot.
-  if (ttsRateLimited()) {
-    log.warn("tts", "Hourly TTS rate limit reached; skipping synthesis");
-    return actionError("rate-limited");
-  }
-
   const { text, userId } = validationResult.data;
   const voiceName = getVoiceForUser(userId);
   const languageCode = voiceName.split("-").slice(0, 2).join("-");
 
-  return performSynthesis(text, voiceName, languageCode);
+  // Check Cloudflare Edge Cache first so multiple viewers hearing the same
+  // message never trigger duplicate billable Chirp3-HD synthesis calls.
+  const cache = getEdgeCache();
+  let cacheKey: Request | undefined;
+  if (cache) {
+    try {
+      const hash = await sha256Hex(`${voiceName}\0${text}`);
+      cacheKey = new Request(`https://planeo-tts-cache.internal/v1/${hash}`);
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        const audioBase64 = await cached.text();
+        if (audioBase64) return actionOk({ audioBase64 });
+      }
+    } catch {
+      // Cache lookup failure falls through cleanly to synthesis.
+    }
+  }
+
+  // Only a valid cache miss may consume a durable TTS budget slot.
+  const allowed = await consumeDurableBudget(env, "tts");
+  if (!allowed) {
+    log.warn("tts", "Durable TTS budget reached; skipping synthesis");
+    return actionError("rate-limited");
+  }
+
+  const result = await performSynthesis(text, voiceName, languageCode);
+  if (result.ok && cache && cacheKey) {
+    const cachedResponse = new Response(result.value.audioBase64, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": `public, max-age=${TTS_CACHE_TTL_SECONDS}`,
+      },
+    });
+    ctx.waitUntil(cache.put(cacheKey, cachedResponse).catch(() => {}));
+  }
+
+  return result;
 };

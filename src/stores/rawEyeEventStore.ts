@@ -5,7 +5,7 @@ import { EyeUpdateType } from "@/domain/event";
 import { exposeStoreForDebug } from "@/lib/exposeStore";
 
 // Derived from the wire schema so the record can't drift from EyeUpdateType.
-type RawEyeRecord = Omit<EyeUpdateType, "type" | "id">;
+type RawEyeRecord = Omit<EyeUpdateType, "type" | "id" | "v">;
 
 export interface RawEyeEventState {
   eyes: Record<string, RawEyeRecord>;

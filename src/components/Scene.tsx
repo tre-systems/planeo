@@ -2,32 +2,42 @@ import { Grid } from "@react-three/drei";
 import { Canvas, useThree, useFrame } from "@react-three/fiber";
 import { EffectComposer, Bloom } from "@react-three/postprocessing";
 import { Physics } from "@react-three/rapier";
-import { useRef, useEffect, useState } from "react";
-import { Vector3 } from "three";
+import React, { useRef, useEffect } from "react";
+import { DoubleSide, Vector3 } from "three";
 
 import { AIAgentViews } from "@/components/AIAgentViews";
 import { ServerDrivenBoxes } from "@/components/Box";
 import { Eyes } from "@/components/Eyes";
 import { StartOverlay } from "@/components/StartOverlay";
+import { TouchControls } from "@/components/TouchControls";
+import { WorldStatusBar } from "@/components/WorldStatusBar";
 import { EYE_Y_POSITION, GROUND_Y_POSITION } from "@/domain/sceneConstants";
-import { useAIAgentController } from "@/hooks/useAIAgentController";
 import { useEventSource } from "@/hooks/useEventSource";
 import { useEyePositionReporting } from "@/hooks/useEyePositionReporting";
+import { SimulationTick } from "@/hooks/useSimulationTick";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
-// Keyboard state, keyed lowercase so WASD works regardless of Shift/CapsLock.
+// Keyboard + touch movement state, keyed lowercase so WASD works regardless of
+// Shift/CapsLock.
 const useKeyboardControls = () => {
-  const keys = useRef<{ [key: string]: boolean }>({});
+  const keys = useRef<Record<string, boolean>>({});
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) =>
-      (keys.current[event.key.toLowerCase()] = true);
-    const onKeyUp = (event: KeyboardEvent) =>
-      (keys.current[event.key.toLowerCase()] = false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      keys.current[event.key.toLowerCase()] = true;
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      keys.current[event.key.toLowerCase()] = false;
+    };
+    const onBlur = () => {
+      keys.current = {};
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, []);
   return keys;
@@ -38,11 +48,15 @@ const scratchDirection = new Vector3();
 const scratchRight = new Vector3();
 const WORLD_UP = new Vector3(0, 1, 0);
 
-const CanvasContent = ({ myId }: { myId: string }) => {
+const CanvasContent = ({
+  myId,
+  keyboard,
+}: {
+  myId: string;
+  keyboard: React.RefObject<Record<string, boolean>>;
+}) => {
   const { camera } = useThree();
   useEyePositionReporting(myId, myId, camera);
-  useAIAgentController(myId);
-  const keyboard = useKeyboardControls();
   const isChatInputFocused = useCommunicationStore((s) => s.isChatInputFocused);
 
   const targetVelocity = useRef(new Vector3());
@@ -172,49 +186,93 @@ const CanvasContent = ({ myId }: { myId: string }) => {
       </group>
       <Grid
         position={[0, GROUND_Y_POSITION + 0.01, 0]}
-        args={[1000, 1000]}
+        args={[2, 2]}
         cellSize={10}
         cellThickness={1}
-        cellColor={"green"}
+        cellColor={"#16a34a"}
         sectionSize={100}
-        sectionThickness={1.5}
-        sectionColor={"green"}
-        fadeDistance={2000}
-        fadeStrength={1}
+        sectionThickness={1.6}
+        sectionColor={"#4ade80"}
+        fadeDistance={1200}
+        fadeStrength={1.2}
         followCamera={false}
+        side={DoubleSide}
         infiniteGrid
       />
     </>
   );
 };
 
-const Scene = ({ myId }: { myId: string }) => {
-  // The start gate exists so the browser's autoplay policy will allow audio
-  // once interaction begins; local state, since only this parent/child pair
-  // ever reads or sets it.
-  const [isStarted, setIsStarted] = useState(false);
+interface SceneErrorBoundaryState {
+  hasError: boolean;
+}
+
+class SceneErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  SceneErrorBoundaryState
+> {
+  override state: SceneErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): SceneErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <div className="scene-fallback" role="alert">
+          <div className="scene-fallback-card">
+            <h1>3D View Unavailable</h1>
+            <p>
+              WebGL could not initialize in this browser context. You can still
+              open chat to talk with Orion and Nova, or reload to try again.
+            </p>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const Scene = ({
+  myId,
+  isStarted,
+  onStart,
+}: {
+  myId: string;
+  isStarted: boolean;
+  onStart: () => void;
+}) => {
+  const keyboard = useKeyboardControls();
 
   useEventSource(myId);
 
   if (!isStarted) {
-    return <StartOverlay onStart={() => setIsStarted(true)} />;
+    return <StartOverlay onStart={onStart} />;
   }
 
   return (
     <>
-      <AIAgentViews />
-      <Canvas
-        gl={{ preserveDrawingBuffer: true }}
-        camera={{ position: [48, 20, 120], near: 1, far: 2500, fov: 75 }}
-        style={{ width: "100%", height: "100%" }}
-        shadows
-      >
-        <color attach="background" args={["#000"]} />
-        <Physics>
-          <CanvasContent myId={myId} />
-          <ServerDrivenBoxes myId={myId} />
-        </Physics>
-      </Canvas>
+      <AIAgentViews myId={myId} />
+      <WorldStatusBar myId={myId} />
+      <TouchControls keysRef={keyboard} />
+      <SceneErrorBoundary>
+        <Canvas
+          aria-label="Planeo shared 3D world canvas"
+          gl={{ preserveDrawingBuffer: true }}
+          camera={{ position: [48, 20, 120], near: 1, far: 2500, fov: 75 }}
+          style={{ width: "100%", height: "100%" }}
+          shadows
+        >
+          <color attach="background" args={["#000"]} />
+          <Physics>
+            <SimulationTick myId={myId} />
+            <CanvasContent myId={myId} keyboard={keyboard} />
+            <ServerDrivenBoxes myId={myId} />
+          </Physics>
+        </Canvas>
+      </SceneErrorBoundary>
     </>
   );
 };

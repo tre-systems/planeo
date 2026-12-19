@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { TextureLoader, ShaderMaterial, Texture } from "three";
 
+import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import { EyeUpdateType } from "@/domain/event";
 import {
   EYE_MAX_AGE_MS,
@@ -83,6 +84,7 @@ export const useEyesDataSynchronizer = (myId: string) => {
     const transformedDataArray: EyeUpdateType[] = Object.entries(
       rawEyesData,
     ).map(([id, data]) => ({
+      v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate" as const,
       id,
       p: data.p,

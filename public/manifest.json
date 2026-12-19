@@ -1,20 +1,26 @@
 {
+  "id": "/",
   "name": "Planeo",
   "short_name": "Planeo",
+  "description": "Shared 3D world where humans and AI vision agents explore, push physics cubes, and talk in real time.",
+  "categories": ["entertainment", "games"],
   "icons": [
     {
       "src": "/icons/icon-192x192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "/icons/icon-512x512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     }
   ],
-  "theme_color": "#000000",
-  "background_color": "#000000",
+  "theme_color": "#040709",
+  "background_color": "#040709",
+  "scope": "/",
   "start_url": "/",
   "display": "standalone",
   "orientation": "any"

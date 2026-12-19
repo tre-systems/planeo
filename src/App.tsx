@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import { ChatToggleButton } from "@/components/ChatToggleButton";
 import { ChatWindow } from "@/components/ChatWindow";
@@ -10,36 +10,30 @@ import { useCommunicationStore } from "@/stores/communicationStore";
 
 const HomePage = () => {
   const myId = useRef(nanoid(6)).current;
+  // The start gate unlocks browser audio before the 3D world mounts; lifted
+  // here so the entry screen stays free of floating HUD chrome.
+  const [isStarted, setIsStarted] = useState(false);
   const isChatVisible = useCommunicationStore((state) => state.isChatVisible);
 
   useAiChat(myId);
   useEyesDataSynchronizer(myId);
 
   return (
-    <>
-      <main style={{ width: "100%", height: "100vh" }}>
-        <Scene myId={myId} />
+    <div className="app-shell">
+      <main style={{ width: "100%", height: "100%" }}>
+        <Scene
+          myId={myId}
+          isStarted={isStarted}
+          onStart={() => setIsStarted(true)}
+        />
       </main>
-      <ChatToggleButton />
-      {/* Hidden via display:none rather than unmounting: ChatWindow stays
-          mounted so ChatMessage's TTS effects keep firing while the chat is
-          hidden. */}
-      <div
-        style={{
-          position: "fixed",
-          right: "10px",
-          top: "10px",
-          height: "calc(100vh - 20px)",
-          width: "300px",
-          zIndex: 1000,
-          borderRadius: "8px",
-          boxShadow: "0 4px 8px rgba(0,0,0,0.2)",
-          display: isChatVisible ? "block" : "none",
-        }}
-      >
+      {isStarted && <ChatToggleButton />}
+      {/* Kept mounted while hidden so ChatMessage's TTS playback effects keep
+          firing while the drawer is collapsed. */}
+      <div className="chat-drawer" hidden={!isStarted || !isChatVisible}>
         <ChatWindow myId={myId} />
       </div>
-    </>
+    </div>
   );
 };
 

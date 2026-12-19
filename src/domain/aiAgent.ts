@@ -1,19 +1,37 @@
 import { type AIAgent, parseAgentsConfig } from "./config";
 
-// AI agents come from AI_AGENTS_CONFIG (parsed + validated in config.ts), or the
-// Orion/Nova defaults. Memoized so the env var is parsed once per context.
+// AI agents come from the DO's authoritative world config once connected,
+// falling back to VITE_AI_AGENTS_CONFIG in client builds, AI_AGENTS_CONFIG on
+// the server/Node, or the Orion/Nova defaults. Memoized so env parsing runs
+// once per context; no env reads occur at module load time.
 let parsedAIAgents: AIAgent[] | null = null;
+
+const readRawAgentsConfig = (): string | undefined => {
+  const viteConfig =
+    typeof import.meta !== "undefined" && import.meta.env
+      ? (import.meta.env["VITE_AI_AGENTS_CONFIG"] as string | undefined)
+      : undefined;
+  if (viteConfig) return viteConfig;
+  return typeof process === "undefined"
+    ? undefined
+    : process.env["AI_AGENTS_CONFIG"];
+};
 
 export const getAIAgents = (): AIAgent[] => {
   if (parsedAIAgents !== null) return parsedAIAgents;
-  // Shared with the client bundle, where `process` does not exist — browsers
-  // always get the defaults (see BACKLOG: AI_AGENTS_CONFIG is server-only).
-  const raw =
-    typeof process === "undefined"
-      ? undefined
-      : process.env["AI_AGENTS_CONFIG"];
-  parsedAIAgents = parseAgentsConfig(raw);
+  parsedAIAgents = parseAgentsConfig(readRawAgentsConfig());
   return parsedAIAgents;
+};
+
+// Synchronize the in-process roster with the EventHub DO's authoritative list.
+export const setAIAgents = (agents: AIAgent[]): void => {
+  if (agents.length > 0) {
+    parsedAIAgents = agents;
+  }
+};
+
+export const resetAIAgents = (): void => {
+  parsedAIAgents = null;
 };
 
 export const isAIAgentId = (userId: string): boolean =>

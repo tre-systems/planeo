@@ -3,15 +3,19 @@ import { immer } from "zustand/middleware/immer";
 
 import type { Message } from "@/domain/message";
 
-// Chat state: the shared message log plus the two UI flags. isChatInputFocused
-// gates the camera's WASD handling in Scene so typing doesn't move the player.
+// Chat state: the shared message log plus UI flags. isChatInputFocused gates the
+// camera's WASD handling in Scene so typing doesn't move the player.
 interface CommunicationStore {
   messages: Message[];
   isChatVisible: boolean;
   isChatInputFocused: boolean;
+  isSpeechMuted: boolean;
+  unreadCount: number;
   addMessage: (message: Message) => void;
   toggleChatVisibility: () => void;
+  setChatVisible: (visible: boolean) => void;
   setChatInputFocused: (isFocused: boolean) => void;
+  toggleSpeechMuted: () => void;
 }
 
 export const useCommunicationStore = create<CommunicationStore>()(
@@ -19,18 +23,37 @@ export const useCommunicationStore = create<CommunicationStore>()(
     messages: [],
     isChatVisible: false,
     isChatInputFocused: false,
+    isSpeechMuted: false,
+    unreadCount: 0,
 
     addMessage: (message) =>
       set((state) => {
         state.messages.push(message);
+        if (!state.isChatVisible) {
+          state.unreadCount += 1;
+        }
       }),
     toggleChatVisibility: () =>
       set((state) => {
         state.isChatVisible = !state.isChatVisible;
+        if (state.isChatVisible) {
+          state.unreadCount = 0;
+        }
+      }),
+    setChatVisible: (visible) =>
+      set((state) => {
+        state.isChatVisible = visible;
+        if (visible) {
+          state.unreadCount = 0;
+        }
       }),
     setChatInputFocused: (isFocused) =>
       set((state) => {
         state.isChatInputFocused = isFocused;
+      }),
+    toggleSpeechMuted: () =>
+      set((state) => {
+        state.isSpeechMuted = !state.isSpeechMuted;
       }),
   })),
 );

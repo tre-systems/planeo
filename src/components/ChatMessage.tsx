@@ -1,110 +1,233 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { senderDisplayName } from "@/domain/aiAgent";
+import { isAIAgentId, senderDisplayName } from "@/domain/aiAgent";
 import type { Message } from "@/domain/message";
 import { synthesizeSpeechAction } from "@/lib/aiClient";
 import { log } from "@/lib/log";
+import { useCommunicationStore } from "@/stores/communicationStore";
 
 const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
+
+type SpeechStatus =
+  "idle" | "synthesizing" | "playing" | "blocked" | "played" | "error";
 
 interface ChatMessageProps {
   message: Message;
   currentUserId: string;
 }
 
+const formatTime = (timestamp: number): string => {
+  try {
+    return new Date(timestamp).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+};
+
 export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
-
+  const audioSrcRef = useRef<string | null>(null);
+  const didAutoAttemptRef = useRef(false);
+  const mountedRef = useRef(true);
+  const isSpeechMuted = useCommunicationStore((s) => s.isSpeechMuted);
   const isMyMessage = message.userId === currentUserId;
+  const canSpeak = ttsEnabled && !isMyMessage && !message.text.startsWith("/");
 
-  useEffect(() => {
-    if (!ttsEnabled || isMyMessage || message.text.startsWith("/")) {
+  const [speechStatus, setSpeechStatus] = useState<SpeechStatus>("idle");
+  const speakerName = senderDisplayName(message);
+  const isAgent = isAIAgentId(message.userId);
+
+  const stopAudio = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+  }, []);
+
+  const playFromSrc = useCallback(
+    async (src: string) => {
+      stopAudio();
+      const audio = new Audio(src);
+      audioRef.current = audio;
+
+      audio.onended = () => {
+        if (mountedRef.current && audioRef.current === audio) {
+          audioRef.current = null;
+          setSpeechStatus("played");
+        }
+      };
+
+      audio.onerror = (event) => {
+        if (mountedRef.current && audioRef.current === audio) {
+          log.warn("chat-tts", "Audio playback error event", {
+            event: String(event),
+            mediaError: String(audio.error),
+          });
+          audioRef.current = null;
+          setSpeechStatus("error");
+        }
+      };
+
+      try {
+        await audio.play();
+        if (mountedRef.current && audioRef.current === audio) {
+          setSpeechStatus("playing");
+        }
+      } catch (playError) {
+        // play() rejects when browser autoplay blocks un-gestured audio.
+        if (mountedRef.current && audioRef.current === audio) {
+          log.warn("chat-tts", "Audio play() promise rejected", {
+            error: String(playError),
+          });
+          audioRef.current = null;
+          setSpeechStatus("blocked");
+        }
+      }
+    },
+    [stopAudio],
+  );
+
+  const synthesizeAndPlay = useCallback(async () => {
+    if (audioSrcRef.current) {
+      await playFromSrc(audioSrcRef.current);
       return;
     }
 
-    let isMounted = true;
+    setSpeechStatus("synthesizing");
+    try {
+      const result = await synthesizeSpeechAction({
+        text: message.text,
+        userId: message.userId,
+      });
 
-    const playAudio = async () => {
-      if (!isMounted) return;
+      if (!mountedRef.current) return;
 
-      try {
-        const result = await synthesizeSpeechAction({
-          text: message.text,
-          userId: message.userId,
+      if (!result.ok) {
+        log.warn("chat-tts", "Synthesis refused/failed", {
+          reason: result.reason,
         });
-
-        if (!isMounted) return;
-
-        if (!result.ok) {
-          log.warn("chat-tts", "Synthesis refused/failed", {
-            reason: result.reason,
-          });
-        } else {
-          if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current.src = "";
-          }
-          const newAudio = new Audio(
-            "data:audio/mp3;base64," + result.value.audioBase64,
-          );
-          audioRef.current = newAudio;
-
-          newAudio.onended = () => {
-            if (isMounted && audioRef.current) {
-              audioRef.current.src = "";
-              audioRef.current = null;
-            }
-          };
-
-          newAudio.onerror = (e) => {
-            if (isMounted) {
-              log.warn("chat-tts", "Audio playback error event", {
-                event: String(e),
-                mediaError: String(audioRef.current?.error),
-              });
-            }
-          };
-
-          try {
-            await newAudio.play();
-          } catch (playError) {
-            // play() commonly rejects when the browser blocks autoplay.
-            if (isMounted) {
-              log.warn("chat-tts", "Audio play() promise rejected", {
-                error: String(playError),
-              });
-            }
-          }
-        }
-      } catch (e) {
-        if (isMounted) {
-          log.error("chat-tts", "Failed to synthesize speech", {
-            error: String(e),
-          });
-        }
+        setSpeechStatus("error");
+        return;
       }
-    };
 
-    playAudio();
+      const src = `data:audio/mp3;base64,${result.value.audioBase64}`;
+      audioSrcRef.current = src;
+      await playFromSrc(src);
+    } catch (error) {
+      if (mountedRef.current) {
+        log.error("chat-tts", "Failed to synthesize speech", {
+          error: String(error),
+        });
+        setSpeechStatus("error");
+      }
+    }
+  }, [message.text, message.userId, playFromSrc]);
 
+  useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      isMounted = false;
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.onended = null;
-        audioRef.current.onerror = null;
-        audioRef.current.src = "";
-        audioRef.current = null;
-      }
+      mountedRef.current = false;
+      stopAudio();
     };
-  }, [message.id, message.text, message.userId, isMyMessage]);
+  }, [stopAudio]);
+
+  useEffect(() => {
+    if (!canSpeak || isSpeechMuted || didAutoAttemptRef.current) return;
+    didAutoAttemptRef.current = true;
+    void synthesizeAndPlay();
+    return () => {
+      stopAudio();
+    };
+  }, [canSpeak, isSpeechMuted, message.id, stopAudio, synthesizeAndPlay]);
+
+  const handleSpeechClick = () => {
+    if (speechStatus === "playing") {
+      stopAudio();
+      setSpeechStatus("played");
+      return;
+    }
+    void synthesizeAndPlay();
+  };
+
+  const senderClass = isMyMessage
+    ? "chat-sender chat-sender--self"
+    : speakerName.toLowerCase() === "nova"
+      ? "chat-sender chat-sender--nova"
+      : isAgent
+        ? "chat-sender chat-sender--agent"
+        : "chat-sender";
+
+  const speechLabel =
+    speechStatus === "synthesizing"
+      ? `Loading voice for ${speakerName}`
+      : speechStatus === "playing"
+        ? `Stop voice from ${speakerName}`
+        : speechStatus === "blocked"
+          ? `Play blocked voice from ${speakerName}`
+          : speechStatus === "error"
+            ? `Retry voice from ${speakerName}`
+            : speechStatus === "played"
+              ? `Replay voice from ${speakerName}`
+              : `Play voice from ${speakerName}`;
 
   return (
-    <div style={{ marginBottom: "5px", color: "#e0e0e0" }}>
-      <span style={{ fontWeight: "bold", color: "#88c0f0" }}>
-        {senderDisplayName(message)}:{" "}
-      </span>
-      <span>{message.text}</span>
-    </div>
+    <article className={`chat-msg${isMyMessage ? " chat-msg--self" : ""}`}>
+      <div className="chat-msg-header">
+        <div className="chat-msg-meta">
+          <span className={senderClass}>{speakerName}</span>
+          <time
+            className="chat-time"
+            dateTime={new Date(message.timestamp).toISOString()}
+          >
+            {formatTime(message.timestamp)}
+          </time>
+        </div>
+        {canSpeak && (
+          <button
+            type="button"
+            className={`speech-btn${
+              speechStatus === "playing"
+                ? " speech-btn--playing"
+                : speechStatus === "blocked"
+                  ? " speech-btn--blocked"
+                  : speechStatus === "error"
+                    ? " speech-btn--error"
+                    : ""
+            }`}
+            aria-label={speechLabel}
+            disabled={speechStatus === "synthesizing"}
+            onClick={handleSpeechClick}
+          >
+            {speechStatus === "synthesizing" && (
+              <>
+                <span className="speech-spinner" aria-hidden="true" />
+                <span>Voice</span>
+              </>
+            )}
+            {speechStatus === "playing" && (
+              <>
+                <span className="speech-bars" aria-hidden="true">
+                  <span className="speech-bar" />
+                  <span className="speech-bar" />
+                  <span className="speech-bar" />
+                </span>
+                <span>Stop</span>
+              </>
+            )}
+            {speechStatus === "blocked" && <span>▶ Play</span>}
+            {speechStatus === "played" && <span>↻ Replay</span>}
+            {speechStatus === "error" && <span>Voice off</span>}
+            {speechStatus === "idle" && <span>▶ Voice</span>}
+          </button>
+        )}
+      </div>
+      <p className="chat-msg-text">{message.text}</p>
+    </article>
   );
 };

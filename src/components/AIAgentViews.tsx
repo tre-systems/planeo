@@ -1,98 +1,60 @@
-import React from "react";
+import { useShallow } from "zustand/react/shallow";
 
-import { getAIAgents } from "@/domain/aiAgent";
-import {
-  AGENT_VIEW_WIDTH,
-  AGENT_VIEW_HEIGHT,
-} from "@/domain/realtimeConstants";
 import { useAIVisionStore } from "@/stores/aiVisionStore";
+import { useEventStore } from "@/stores/eventStore";
 
 const MAX_AI_VIEWS = 2;
 
-const styles: Record<string, React.CSSProperties> = {
-  container: {
-    position: "fixed",
-    top: "10px",
-    left: "10px",
-    right: "10px",
-    zIndex: 1000,
-    pointerEvents: "none", // let clicks fall through to the canvas behind
-  },
-  viewWrapper: {
-    position: "fixed",
-    top: "10px",
-    width: `${AGENT_VIEW_WIDTH / 2}px`,
-    height: `${AGENT_VIEW_HEIGHT / 2}px`,
-    border: "1px solid lime",
-    backgroundColor: "rgba(0, 0, 0, 0.7)",
-    padding: "0px",
-    boxSizing: "border-box",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "flex-start",
-  },
-  imageContainer: {
-    width: "100%",
-    height: "calc(100% - 15px)", // leave room for the name label below
-    position: "relative",
-  },
-  image: {
-    width: "100%",
-    height: "100%",
-    objectFit: "contain",
-  },
-  text: {
-    color: "white",
-    fontSize: "10px",
-    textAlign: "center",
-    marginTop: "2px",
-    width: "100%",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-  },
-  loadingText: {
-    color: "white",
-    fontSize: "10px",
-    textAlign: "center",
-  },
-};
-
-export const AIAgentViews = () => {
-  const aiAgentViews = useAIVisionStore((state) => state.aiAgentViews);
-  const agents = getAIAgents().slice(0, MAX_AI_VIEWS);
+export const AIAgentViews = ({ myId }: { myId: string }) => {
+  const aiAgentViews = useAIVisionStore(useShallow((s) => s.aiAgentViews));
+  const { agents, isHost, isConnected } = useEventStore(
+    useShallow((s) => ({
+      agents: s.agents,
+      isHost: s.isConnected && s.hostId === myId,
+      isConnected: s.isConnected,
+    })),
+  );
+  const visibleAgents = agents.slice(0, MAX_AI_VIEWS);
 
   return (
-    <div style={styles["container"]}>
-      {agents.map((agent, index) => {
+    <aside className="agent-hud" aria-label="AI agent viewpoints">
+      {visibleAgents.map((agent) => {
         const imageDataUrl = aiAgentViews[agent.id];
         const displayName = agent.displayName || agent.id;
-
-        const positionStyle = [{ left: "10px" }, { right: "10px" }][index];
+        const placeholderText = !isConnected
+          ? "Connecting…"
+          : isHost
+            ? "Rendering view…"
+            : "Host-only POV";
 
         return (
-          <div
-            key={agent.id}
-            style={{ ...styles["viewWrapper"], ...positionStyle }}
-          >
-            <div style={styles["imageContainer"]}>
+          <figure key={agent.id} className="agent-view-card">
+            <div className="agent-view-frame">
               {imageDataUrl ? (
                 <img
                   src={imageDataUrl}
                   alt={`View from ${displayName}`}
-                  style={styles["image"]}
+                  className="agent-view-img"
                 />
               ) : (
-                <p style={styles["loadingText"]}>
-                  {`${displayName} view loading...`}
-                </p>
+                <p className="agent-view-placeholder">{placeholderText}</p>
               )}
             </div>
-            <p style={styles["text"]}>{displayName}</p>
-          </div>
+            <figcaption className="agent-view-meta">
+              <span className="agent-view-name">
+                <span
+                  className={`agent-dot${imageDataUrl ? " agent-dot--live" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{displayName}</span>
+              </span>
+              <span className="agent-view-tag">
+                {imageDataUrl ? "POV" : isHost ? "WAIT" : "VIEWER"}
+              </span>
+            </figcaption>
+          </figure>
         );
       })}
-    </div>
+    </aside>
   );
 };

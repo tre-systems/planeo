@@ -1,31 +1,38 @@
 import { useEffect, useRef } from "react";
 
-import { getAIAgents, isAIAgentId } from "@/domain/aiAgent";
+import { isAIAgentId } from "@/domain/aiAgent";
 import { generateAiChatMessage } from "@/lib/aiClient";
 import { log } from "@/lib/log";
 import { worldWriteToken } from "@/lib/worldAuth";
+import { useAgentMemoryStore } from "@/stores/agentMemoryStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
+import { useEventStore } from "@/stores/eventStore";
 
-// Schedules an AI reply shortly after this user sends a chat message. The
-// pending reply is keyed to the human message id: AI messages arriving in the
-// meantime (the vision loop chats every few seconds) must not cancel it —
-// only a newer human message supersedes it.
+import { pickRespondingAgentIds } from "./aiChatRouting";
+
+// Schedules AI text-chat replies shortly after this user sends a chat message.
+// Routes across all configured agents (mentions, group prompts, or round-robin)
+// and passes each agent's rolling long-term memory. Pending replies are keyed
+// to the human message id so unrelated agent chatter never cancels them.
 export const useAiChat = (myId: string) => {
   const messages = useCommunicationStore((s) => s.messages);
-  const aiResponseInProgress = useRef(false);
+  const agents = useEventStore((s) => s.agents);
+  const inFlightAgentsRef = useRef<Set<string>>(new Set());
+  const lastResponderIdRef = useRef<string | null>(null);
   const scheduledForMessageId = useRef<string | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The timer callback reads the latest history through this ref, so a reply
-  // includes messages that arrived after it was scheduled.
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  // Timer callbacks read the latest history through this ref so staggered
+  // follow-ups see messages that arrived after scheduling.
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
-  useEffect(() => {
-    const agents = getAIAgents();
-    if (agents.length === 0) return; // no agents configured
-    const respondingAgentId = agents[0].id;
+  const clearScheduledTimers = () => {
+    for (const id of timersRef.current) clearTimeout(id);
+    timersRef.current.clear();
+  };
 
-    if (messages.length === 0) return;
+  useEffect(() => {
+    if (agents.length === 0 || messages.length === 0) return;
 
     const lastMessage = messages[messages.length - 1];
 
@@ -38,47 +45,64 @@ export const useAiChat = (myId: string) => {
     if (scheduledForMessageId.current === lastMessage.id) return;
 
     // A newer human message supersedes any pending reply.
-    if (timerRef.current) clearTimeout(timerRef.current);
+    clearScheduledTimers();
     scheduledForMessageId.current = lastMessage.id;
 
-    timerRef.current = setTimeout(
-      async () => {
-        timerRef.current = null;
-        scheduledForMessageId.current = null;
-        // Skip if a reply request is already in flight; its response will
-        // land in the shared chat either way.
-        if (aiResponseInProgress.current) return;
-        aiResponseInProgress.current = true;
-        log.debug("ai.chat", "Triggering AI response", {
-          agentId: respondingAgentId,
-        });
+    const responderIds = pickRespondingAgentIds(
+      lastMessage.text,
+      agents,
+      lastResponderIdRef.current,
+    );
+
+    responderIds.forEach((agentId, index) => {
+      const delayMs =
+        index === 0 ? 1500 + Math.random() * 1000 : 3900 + Math.random() * 1200;
+
+      const timer = setTimeout(async () => {
+        timersRef.current.delete(timer);
+        if (timersRef.current.size === 0) {
+          scheduledForMessageId.current = null;
+        }
+        if (inFlightAgentsRef.current.has(agentId)) return;
+        inFlightAgentsRef.current.add(agentId);
+        lastResponderIdRef.current = agentId;
+
+        const memorySummary = useAgentMemoryStore
+          .getState()
+          .getSelfMemory(agentId).memorySummary;
+
+        log.debug("ai.chat", "Triggering AI response", { agentId, index });
         try {
           const result = await generateAiChatMessage(
             messagesRef.current.slice(-10),
-            respondingAgentId,
+            agentId,
             worldWriteToken(),
+            memorySummary,
           );
           if (!result.ok) {
             log.warn("ai.chat", "AI reply refused/failed", {
+              agentId,
               reason: result.reason,
             });
           }
         } catch (error) {
           log.error("ai.chat", "Error getting AI response", {
+            agentId,
             error: String(error),
           });
         } finally {
-          aiResponseInProgress.current = false;
+          inFlightAgentsRef.current.delete(agentId);
         }
-      },
-      1500 + Math.random() * 1000,
-    );
-  }, [messages, myId]);
+      }, delayMs);
 
-  // Cancel any pending reply only on unmount.
+      timersRef.current.add(timer);
+    });
+  }, [agents, messages, myId]);
+
+  // Cancel any pending replies only on unmount.
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      clearScheduledTimers();
     };
   }, []);
 };

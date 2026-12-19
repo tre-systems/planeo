@@ -17,6 +17,11 @@ export const aiResponseGeminiSchema: Schema = {
       type: Type.STRING,
       description: "A brief spoken line, one sentence or a question.",
     },
+    memoryNote: {
+      type: Type.STRING,
+      description:
+        "Optional short factual note (under 15 words) worth remembering later, e.g. a landmark, painting, or plan.",
+    },
     action: {
       type: Type.OBJECT,
       properties: {
@@ -86,9 +91,13 @@ export const buildSituation = (
       ? self.lastActions.map(describeAction).join("; ")
       : "nothing yet";
 
+  const memoryLine = self.memorySummary
+    ? `Longer-term memory: ${self.memorySummary}\n`
+    : "";
+
   return `You think you might be called ${agentDisplayName}.
 You are at position (${self.position[0]}, ${self.position[1]}), facing ${Math.round(self.headingDeg)}°.
-Your most recent actions, oldest first: ${recentActions}.
+${memoryLine}Your most recent actions, oldest first: ${recentActions}.
 
 Chat history (SenderName: MessageText):
 ${chatHistory.map((msg) => `${senderDisplayName(msg)}: ${msg.text}`).join("\n")}

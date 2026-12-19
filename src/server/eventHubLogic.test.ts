@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { WIRE_FORMAT_VERSION } from "../domain/common";
+
 import {
   BOX_COLORS,
   buildAgentSeedEyes,
+  buildHostEvent,
   buildInitialBoxes,
   findStaleEyeIds,
   mergeBox,
@@ -18,6 +21,7 @@ const now = 1000;
 describe("mergeEye", () => {
   it("creates a new eye from a position", () => {
     expect(mergeEye(undefined, { id: "u1", p: [1, 2, 3] }, now)).toEqual({
+      v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate",
       id: "u1",
       p: [1, 2, 3],
@@ -27,6 +31,7 @@ describe("mergeEye", () => {
 
   it("merges absent fields from the existing record (last-write-wins)", () => {
     const existing: EyeUpdateType = {
+      v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate",
       id: "u1",
       p: [1, 2, 3],
@@ -36,6 +41,7 @@ describe("mergeEye", () => {
     };
     // Incoming updates only lookAt; position and name fall back to existing.
     expect(mergeEye(existing, { id: "u1", l: [7, 8, 9] }, now)).toEqual({
+      v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate",
       id: "u1",
       p: [1, 2, 3],
@@ -47,6 +53,7 @@ describe("mergeEye", () => {
 
   it("lets an incoming field override the existing one", () => {
     const existing: EyeUpdateType = {
+      v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate",
       id: "u1",
       p: [1, 1, 1],
@@ -64,23 +71,35 @@ describe("mergeEye", () => {
 
 describe("mergeBox", () => {
   const existing: BoxEventType = {
+    v: WIRE_FORMAT_VERSION,
     type: "box",
     id: "b1",
     p: [0, 0, 0],
     o: [0, 0, 0],
+    lv: [2, 0, -1],
+    av: [0, 0.5, 0],
     c: "#FF0000",
     t: 1,
   };
 
-  it("updates the pose while preserving the color", () => {
+  it("updates the pose while preserving the color and velocities", () => {
     expect(mergeBox(existing, { id: "b1", p: [1, 2, 3] }, now)).toEqual({
+      v: WIRE_FORMAT_VERSION,
       type: "box",
       id: "b1",
       p: [1, 2, 3],
       o: [0, 0, 0],
+      lv: [2, 0, -1],
+      av: [0, 0.5, 0],
       c: "#FF0000",
       t: now,
     });
+  });
+
+  it("updates linear and angular velocities when supplied", () => {
+    expect(
+      mergeBox(existing, { id: "b1", lv: [0, 0, 0], av: [0.1, 0.2, 0.3] }, now),
+    ).toMatchObject({ lv: [0, 0, 0], av: [0.1, 0.2, 0.3] });
   });
 
   it("drops an update for an unknown box (no existing color)", () => {
@@ -90,11 +109,73 @@ describe("mergeBox", () => {
   });
 });
 
+describe("buildHostEvent", () => {
+  it("snapshots box poses/velocities and includes the authoritative agents", () => {
+    const boxes = new Map<string, BoxEventType>([
+      [
+        "b1",
+        {
+          v: WIRE_FORMAT_VERSION,
+          type: "box",
+          id: "b1",
+          p: [4, 5, 6],
+          o: [0, 0.1, 0],
+          lv: [3, 0, -2],
+          av: [0, 0.4, 0],
+          c: "#00FF00",
+          t: now,
+        },
+      ],
+      [
+        "b2",
+        {
+          v: WIRE_FORMAT_VERSION,
+          type: "box",
+          id: "b2",
+          p: [0, 0, 0],
+          o: [0, 0, 0],
+          c: "#FF0000",
+          t: now,
+        },
+      ],
+    ]);
+    const agents = [{ id: "a1", displayName: "Ada" }];
+    expect(buildHostEvent("client-2", boxes, agents)).toEqual({
+      v: WIRE_FORMAT_VERSION,
+      type: "host",
+      hostId: "client-2",
+      agents,
+      boxes: {
+        b1: { p: [4, 5, 6], o: [0, 0.1, 0], lv: [3, 0, -2], av: [0, 0.4, 0] },
+        b2: { p: [0, 0, 0], o: [0, 0, 0], lv: [0, 0, 0], av: [0, 0, 0] },
+      },
+    });
+  });
+});
+
 describe("findStaleEyeIds", () => {
   it("returns only eyes older than maxAge", () => {
     const eyes = new Map<string, EyeUpdateType>([
-      ["fresh", { type: "eyeUpdate", id: "fresh", p: [0, 0, 0], t: 990 }],
-      ["stale", { type: "eyeUpdate", id: "stale", p: [0, 0, 0], t: 100 }],
+      [
+        "fresh",
+        {
+          v: WIRE_FORMAT_VERSION,
+          type: "eyeUpdate",
+          id: "fresh",
+          p: [0, 0, 0],
+          t: 990,
+        },
+      ],
+      [
+        "stale",
+        {
+          v: WIRE_FORMAT_VERSION,
+          type: "eyeUpdate",
+          id: "stale",
+          p: [0, 0, 0],
+          t: 100,
+        },
+      ],
     ]);
     expect(findStaleEyeIds(eyes, now, 30)).toEqual(["stale"]);
   });
@@ -146,11 +227,13 @@ describe("buildAgentSeedEyes", () => {
     const eyes = buildAgentSeedEyes(agents, 2, -11.9, now);
     expect(eyes).toHaveLength(2);
     expect(eyes[0]).toMatchObject({
+      v: WIRE_FORMAT_VERSION,
       id: "a1",
       name: "Orion",
       p: [20, -11.9, 5],
     });
     expect(eyes[1]).toMatchObject({
+      v: WIRE_FORMAT_VERSION,
       id: "a2",
       name: "Nova",
       p: [-40, -11.9, 5],

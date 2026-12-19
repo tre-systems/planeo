@@ -53,31 +53,33 @@ export const throttle = <T extends (...args: any[]) => any>(
       return result instanceof Promise ? await result : result;
     };
 
-    if (!lastRan) {
-      lastRan = Date.now();
-      return execute();
-    } else {
+    const now = Date.now();
+    if (!lastRan || now - lastRan >= limit) {
       if (lastFunc) {
         clearTimeout(lastFunc);
-        // Settle the superseded call's promise; a cleared timer would
-        // otherwise leave it pending forever.
+        lastFunc = undefined;
         supersededResolve?.(undefined);
+        supersededResolve = undefined;
       }
-      return new Promise((resolve) => {
-        supersededResolve = resolve;
-        lastFunc = setTimeout(
-          async () => {
-            supersededResolve = undefined;
-            if (Date.now() - (lastRan ?? 0) >= limit) {
-              lastRan = Date.now();
-              resolve(await execute());
-            } else {
-              resolve(undefined);
-            }
-          },
-          limit - (Date.now() - (lastRan ?? 0)),
-        );
-      });
+      lastRan = now;
+      return execute();
     }
+
+    if (lastFunc) {
+      clearTimeout(lastFunc);
+      // Settle the superseded call's promise; a cleared timer would
+      // otherwise leave it pending forever.
+      supersededResolve?.(undefined);
+    }
+    const remaining = Math.max(0, limit - (now - lastRan));
+    return new Promise((resolve, reject) => {
+      supersededResolve = resolve;
+      lastFunc = setTimeout(() => {
+        lastFunc = undefined;
+        supersededResolve = undefined;
+        lastRan = Date.now();
+        execute().then(resolve, reject);
+      }, remaining);
+    });
   };
 };

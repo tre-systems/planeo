@@ -4,11 +4,15 @@
 // stateful plumbing (subscribers, streams, broadcast, alarms) and calls these
 // helpers. `now` is always passed in so the functions stay deterministic.
 
+import { WIRE_FORMAT_VERSION, type Vec3 } from "../domain/common";
 import { type AIAgent } from "../domain/config";
 
 import type { BoxEventType } from "../domain/box";
-import type { Vec3 } from "../domain/common";
-import type { EyeUpdateType } from "../domain/event";
+import type {
+  BoxHandoffSnapshot,
+  EyeUpdateType,
+  HostEventType,
+} from "../domain/event";
 
 export const BOX_COLORS = [
   "#FF0000",
@@ -24,6 +28,8 @@ export const BOX_COLORS = [
   "#FDFD33",
   "#FF7F00",
 ];
+
+const ZERO_VEC3: Vec3 = [0, 0, 0];
 
 // Last-write-wins merge of an incoming eye update over the existing record:
 // each absent field falls back to the stored value. Returns the complete
@@ -44,26 +50,41 @@ export const mergeEye = (
 
   if (newP === undefined) return null;
 
-  const msg: EyeUpdateType = { type: "eyeUpdate", id: incoming.id, t: now };
+  const msg: EyeUpdateType = {
+    v: WIRE_FORMAT_VERSION,
+    type: "eyeUpdate",
+    id: incoming.id,
+    t: now,
+  };
   if (newP) msg.p = newP;
   if (newL) msg.l = newL;
   if (newName) msg.name = newName;
   return msg;
 };
 
-// Last-write-wins merge of a box pose update. A box's color is set at init and
-// preserved here; an update for an unknown box (no existing color) is dropped.
+// Last-write-wins merge of a box pose/velocity update. A box's color is set at
+// init and preserved here; an update for an unknown box (no existing color) is
+// dropped.
 export const mergeBox = (
   existing: BoxEventType | undefined,
-  incoming: { id: string; p?: Vec3 | undefined; o?: Vec3 | undefined },
+  incoming: {
+    id: string;
+    p?: Vec3 | undefined;
+    o?: Vec3 | undefined;
+    lv?: Vec3 | undefined;
+    av?: Vec3 | undefined;
+  },
   now: number,
 ): BoxEventType | null => {
   const newP = incoming.p ?? existing?.p;
   const newO = incoming.o ?? existing?.o;
+  const newLv = incoming.lv ?? existing?.lv;
+  const newAv = incoming.av ?? existing?.av;
 
   if (newP === undefined || newO === undefined || !existing?.c) return null;
 
-  return {
+  const merged: BoxEventType = {
+    v: WIRE_FORMAT_VERSION,
     type: "box",
     id: incoming.id,
     p: newP,
@@ -71,6 +92,37 @@ export const mergeBox = (
     c: existing.c,
     t: now,
   };
+  if (newLv !== undefined) merged.lv = newLv;
+  if (newAv !== undefined) merged.av = newAv;
+  return merged;
+};
+
+// Build a `host` event carrying the latest box poses and velocities (for
+// seamless dynamic-physics handoff) plus the authoritative agent roster.
+export const buildHostEvent = (
+  hostId: string,
+  boxes: Map<string, BoxEventType>,
+  agents: AIAgent[],
+): HostEventType => {
+  const event: HostEventType = {
+    v: WIRE_FORMAT_VERSION,
+    type: "host",
+    hostId,
+    agents,
+  };
+  if (boxes.size > 0) {
+    const snapshots: Record<string, BoxHandoffSnapshot> = {};
+    for (const [id, box] of boxes) {
+      snapshots[id] = {
+        p: box.p,
+        o: box.o,
+        lv: box.lv ?? ZERO_VEC3,
+        av: box.av ?? ZERO_VEC3,
+      };
+    }
+    event.boxes = snapshots;
+  }
+  return event;
 };
 
 // Eyes whose last update is older than maxAge — the purge set.
@@ -102,6 +154,7 @@ export const buildInitialBoxes = (
   const boxes: BoxEventType[] = [];
   for (let i = 0; i < numberOfBoxes; i++) {
     boxes.push({
+      v: WIRE_FORMAT_VERSION,
       type: "box",
       id: `box_${i + 1}`,
       p: [i * 15 - (numberOfBoxes - 1) * 7.5, 5, -20],
@@ -124,6 +177,7 @@ export const buildAgentSeedEyes = (
   agents.slice(0, totalAgents).map((agent, index) => {
     const x = 20 * (index + 1) * (index % 2 === 0 ? 1 : -1);
     return {
+      v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate",
       id: agent.id,
       p: [x, eyeY, 5],

@@ -1,7 +1,7 @@
 // Pure payload building for the eye position reporter, extracted so the
 // nudge/rounding/change-detection rules are unit-testable and identical for
 // the initial and interval sends (they had drifted apart when duplicated).
-import type { Vec3 } from "@/domain/common";
+import { WIRE_FORMAT_VERSION, type Vec3 } from "@/domain/common";
 import type { EyeUpdateType } from "@/domain/event";
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
 import { roundVec3, areVec3sEqual } from "@/lib/utils";
@@ -58,6 +58,7 @@ export const buildEyeUpdate = (input: EyeReportInput): EyeReport | null => {
   if (!positionChanged && !lookAtChanged && !input.force) return null;
 
   const payload: EyeUpdateType = {
+    v: WIRE_FORMAT_VERSION,
     type: "eyeUpdate",
     id: input.id,
     name: input.name,

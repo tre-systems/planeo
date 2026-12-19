@@ -40,6 +40,7 @@ const DecisionBodySchema = z.object({
 const ChatBodySchema = z.object({
   agentId: z.string().min(1),
   chatHistory: z.array(MessageSchema).max(20),
+  memorySummary: z.string().max(400).optional(),
 });
 
 const TtsBodySchema = z.object({
@@ -75,6 +76,7 @@ export const handleAiChat = async (
     body.data.chatHistory,
     body.data.agentId,
     bearerToken(request),
+    body.data.memorySummary,
   );
   return Response.json(result);
 };

@@ -7,16 +7,18 @@ import {
 } from "@react-three/rapier";
 import { useRef, useEffect, useCallback, useState } from "react";
 import * as THREE from "three";
+import { useShallow } from "zustand/react/shallow";
 
 import { type ValidatedBoxUpdatePayloadType } from "@/domain/box";
-import { type Vec3 } from "@/domain/common";
+import { WIRE_FORMAT_VERSION, type Vec3 } from "@/domain/common";
 import { GROUND_Y_POSITION } from "@/domain/sceneConstants";
-import { roundArray } from "@/lib/utils";
-import { useBoxStore, type AnimatedBoxState } from "@/stores/boxStore";
+import { roundArray, roundVec3 } from "@/lib/utils";
+import { useBoxStore } from "@/stores/boxStore";
 import { useEventStore } from "@/stores/eventStore";
 
 const POSITION_THRESHOLD = 0.1;
 const ROTATION_THRESHOLD = 0.05;
+const VELOCITY_REST_EPSILON = 0.05;
 
 // Scratch objects reused by the host's per-frame pose check (synchronous
 // loop, so sharing is safe) — handleUpdate runs for every box every frame.
@@ -36,14 +38,16 @@ const artImageUrls = [
 ];
 
 interface SyncedRigidBoxProps {
-  box: AnimatedBoxState;
+  boxId: string;
   isHost: boolean;
 }
 
-const SyncedRigidBox = ({ box, isHost }: SyncedRigidBoxProps) => {
+const SyncedRigidBox = ({ boxId, isHost }: SyncedRigidBoxProps) => {
+  const box = useBoxStore((state) => state.boxes.get(boxId));
   const rigidBodyRef = useRef<RapierRigidBody>(null);
   const lastTransmittedPRef = useRef<Vec3 | undefined>(undefined);
   const lastTransmittedORef = useRef<Vec3 | undefined>(undefined);
+  const wasMovingRef = useRef(false);
   const sendBoxUpdate = useEventStore((state) => state.sendBoxUpdate);
 
   const [stableArtUrl] = useState(() => {
@@ -60,6 +64,7 @@ const SyncedRigidBox = ({ box, isHost }: SyncedRigidBoxProps) => {
   // pose with the locally lerped echo, inflating deltas and causing redundant
   // sends; handleUpdate maintains the refs on every real send.
   useEffect(() => {
+    if (!box) return;
     lastTransmittedPRef.current = box.currentP.toArray();
     lastTransmittedORef.current = [
       box.currentO.x,
@@ -67,12 +72,47 @@ const SyncedRigidBox = ({ box, isHost }: SyncedRigidBoxProps) => {
       box.currentO.z,
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [box.id]);
+  }, [boxId]);
+
+  // Apply the velocity snapshot received on host promotion so physics resumes
+  // in motion rather than freezing/resetting to zero velocity.
+  useEffect(() => {
+    if (!isHost) return;
+    const rb = rigidBodyRef.current;
+    if (!rb) return;
+    const handoff = useBoxStore.getState().consumeHandoffVelocity(boxId);
+    if (!handoff) return;
+
+    const hasMotion =
+      Math.hypot(handoff.lv[0], handoff.lv[1], handoff.lv[2]) >
+        VELOCITY_REST_EPSILON ||
+      Math.hypot(handoff.av[0], handoff.av[1], handoff.av[2]) >
+        VELOCITY_REST_EPSILON;
+    if (hasMotion) {
+      rb.setLinvel(
+        { x: handoff.lv[0], y: handoff.lv[1], z: handoff.lv[2] },
+        true,
+      );
+      rb.setAngvel(
+        { x: handoff.av[0], y: handoff.av[1], z: handoff.av[2] },
+        true,
+      );
+      wasMovingRef.current = true;
+    }
+  }, [boxId, isHost]);
 
   const handleUpdate = useCallback(
     (rb: RapierRigidBody) => {
       const currentPositionVec3 = rb.translation();
       const currentRotationRapier = rb.rotation();
+      const linvel = rb.linvel();
+      const angvel = rb.angvel();
+      const speed = Math.hypot(linvel.x, linvel.y, linvel.z);
+      const angSpeed = Math.hypot(angvel.x, angvel.y, angvel.z);
+      const isMoving =
+        speed > VELOCITY_REST_EPSILON || angSpeed > VELOCITY_REST_EPSILON;
+      const justSettled = wasMovingRef.current && !isMoving;
+      wasMovingRef.current = isMoving;
 
       const newRawP: Vec3 = [
         currentPositionVec3.x,
@@ -109,26 +149,31 @@ const SyncedRigidBox = ({ box, isHost }: SyncedRigidBoxProps) => {
         scratchNewQuaternion.angleTo(scratchLastQuaternion) >
           ROTATION_THRESHOLD;
 
-      if (positionChanged || rotationChanged) {
-        const finalP = positionChanged
-          ? (roundArray(newRawP) as Vec3)
-          : undefined;
-        const finalO = rotationChanged
-          ? (roundArray(newRawO) as Vec3)
-          : undefined;
+      if (positionChanged || rotationChanged || justSettled) {
+        const finalP =
+          positionChanged || justSettled
+            ? (roundArray(newRawP) as Vec3)
+            : undefined;
+        const finalO =
+          rotationChanged || justSettled
+            ? (roundArray(newRawO) as Vec3)
+            : undefined;
 
         if (!finalP && !finalO) return;
 
         const updatePayload: ValidatedBoxUpdatePayloadType = {
+          v: WIRE_FORMAT_VERSION,
           type: "boxUpdate",
-          id: box.id,
+          id: boxId,
+          lv: isMoving ? roundVec3([linvel.x, linvel.y, linvel.z]) : [0, 0, 0],
+          av: isMoving ? roundVec3([angvel.x, angvel.y, angvel.z]) : [0, 0, 0],
         };
         if (finalP) updatePayload.p = finalP;
         if (finalO) updatePayload.o = finalO;
 
         sendBoxUpdate(updatePayload);
 
-        if (rigidBodyRef.current) {
+        if (rigidBodyRef.current && (positionChanged || rotationChanged)) {
           if (finalP) {
             rigidBodyRef.current.setTranslation(
               { x: finalP[0], y: finalP[1], z: finalP[2] },
@@ -150,29 +195,32 @@ const SyncedRigidBox = ({ box, isHost }: SyncedRigidBoxProps) => {
         if (finalO) lastTransmittedORef.current = newRawO;
       }
     },
-    [box.id, sendBoxUpdate],
+    [boxId, sendBoxUpdate],
   );
 
   useFrame(() => {
     const rb = rigidBodyRef.current;
-    if (!rb) return;
+    const latestBox = useBoxStore.getState().boxes.get(boxId);
+    if (!rb || !latestBox) return;
     if (isHost) {
       // Host owns the physics sim; read the simulated pose and broadcast it.
       if (rb.isDynamic()) handleUpdate(rb);
     } else {
       // Viewer: the body is kinematic — follow the pose the host broadcast
-      // (interpolated toward the target by updateBoxAnimations each frame).
+      // (interpolated toward the target by SimulationTick each frame).
       rb.setNextKinematicTranslation({
-        x: box.currentP.x,
-        y: box.currentP.y,
-        z: box.currentP.z,
+        x: latestBox.currentP.x,
+        y: latestBox.currentP.y,
+        z: latestBox.currentP.z,
       });
-      const q = scratchQuaternion.setFromEuler(box.currentO);
+      const q = scratchQuaternion.setFromEuler(latestBox.currentO);
       rb.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
     }
   });
 
   const texture = useTexture(stableArtUrl);
+
+  if (!box) return null;
 
   const materials = Array.from({ length: 6 }, (_, i) => {
     const attachName = `material-${i}`;
@@ -214,34 +262,25 @@ const SyncedRigidBox = ({ box, isHost }: SyncedRigidBoxProps) => {
 };
 
 export const ServerDrivenBoxes = ({ myId }: { myId: string }) => {
-  const boxesMap = useBoxStore(
-    (state: { boxes: Map<string, AnimatedBoxState> }) => state.boxes,
+  const boxIds = useBoxStore(
+    useShallow((state) => Array.from(state.boxes.keys())),
   );
-  const updateBoxAnimations = useBoxStore((state) => state.updateBoxAnimations);
   // Only the host simulates box physics; everyone else renders them
   // kinematically. Gated on isConnected so a stale election can't leave two
   // clients simulating at once.
   const isHost = useEventStore((s) => s.isConnected && s.hostId === myId);
 
-  const serverBoxesArray: AnimatedBoxState[] = Array.from(boxesMap.values());
-
-  useFrame((_, delta) => {
-    updateBoxAnimations(delta);
-  });
-
   return (
     <>
-      {serverBoxesArray.map((boxState: AnimatedBoxState) => {
+      {boxIds.map((boxId) => (
         // Key on the role so the RigidBody remounts (dynamic ↔ kinematic) when
         // the host changes.
-        return (
-          <SyncedRigidBox
-            key={`${boxState.id}-${isHost ? "host" : "viewer"}`}
-            box={boxState}
-            isHost={isHost}
-          />
-        );
-      })}
+        <SyncedRigidBox
+          key={`${boxId}-${isHost ? "host" : "viewer"}`}
+          boxId={boxId}
+          isHost={isHost}
+        />
+      ))}
       <RigidBody type="fixed" colliders="cuboid">
         <CuboidCollider
           args={[1000, 0.1, 1000]}

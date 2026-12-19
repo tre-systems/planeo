@@ -7,6 +7,8 @@ import {
   type BoxEventType,
   type ValidatedBoxUpdatePayloadType,
 } from "@/domain/box";
+import type { Vec3 } from "@/domain/common";
+import type { BoxHandoffSnapshot } from "@/domain/event";
 import { log } from "@/lib/log";
 
 enableMapSet(); // Immer needs this to mutate the boxes Map in place.
@@ -22,6 +24,10 @@ export interface AnimatedBoxState {
   // Latest authoritative target from the server.
   targetP: Vector3;
   targetO: Euler;
+  // Pending dynamic-body velocity snapshot from a `host` handoff event,
+  // consumed once when the newly elected host mounts its dynamic RigidBody.
+  handoffLinvel?: Vec3 | undefined;
+  handoffAngvel?: Vec3 | undefined;
   c: string;
   t: number;
 }
@@ -29,6 +35,10 @@ export interface AnimatedBoxState {
 interface BoxStoreState {
   boxes: Map<string, AnimatedBoxState>;
   handleBoxEvent: (boxData: BoxEventType) => void;
+  applyHandoffSnapshots: (
+    snapshots: Record<string, BoxHandoffSnapshot>,
+  ) => void;
+  consumeHandoffVelocity: (id: string) => { lv: Vec3; av: Vec3 } | undefined;
   updateBoxAnimations: (delta: number, lerpFactor?: number) => void;
   optimisticallySetBoxState: (update: ValidatedBoxUpdatePayloadType) => void;
 }
@@ -36,7 +46,7 @@ interface BoxStoreState {
 const DEFAULT_LERP_FACTOR = 0.1;
 
 export const useBoxStore = create<BoxStoreState>()(
-  immer((set) => ({
+  immer((set, get) => ({
     boxes: new Map(),
 
     handleBoxEvent: (boxData) => {
@@ -72,6 +82,49 @@ export const useBoxStore = create<BoxStoreState>()(
           });
         }
       });
+    },
+
+    applyHandoffSnapshots: (snapshots) => {
+      set((state) => {
+        for (const [id, snap] of Object.entries(snapshots)) {
+          const box = state.boxes.get(id);
+          if (!box) continue;
+          if (snap.p) {
+            const p = new Vector3(...snap.p);
+            box.currentP.copy(p);
+            box.targetP.copy(p);
+          }
+          if (snap.o) {
+            const o = new Euler(
+              snap.o[0],
+              snap.o[1],
+              snap.o[2],
+              box.currentO.order || "XYZ",
+            );
+            box.currentO.copy(o);
+            box.targetO.copy(o);
+          }
+          box.handoffLinvel = snap.lv;
+          box.handoffAngvel = snap.av;
+        }
+      });
+    },
+
+    consumeHandoffVelocity: (id) => {
+      const box = get().boxes.get(id);
+      if (!box || (!box.handoffLinvel && !box.handoffAngvel)) return undefined;
+      const result = {
+        lv: box.handoffLinvel ?? ([0, 0, 0] as Vec3),
+        av: box.handoffAngvel ?? ([0, 0, 0] as Vec3),
+      };
+      set((state) => {
+        const draft = state.boxes.get(id);
+        if (draft) {
+          draft.handoffLinvel = undefined;
+          draft.handoffAngvel = undefined;
+        }
+      });
+      return result;
     },
 
     updateBoxAnimations: (delta, lerpFactor = DEFAULT_LERP_FACTOR) => {

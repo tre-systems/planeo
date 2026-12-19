@@ -1,10 +1,13 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
+import { getAIAgents, setAIAgents } from "@/domain/aiAgent";
 import {
   BoxUpdatePayloadSchema,
   type ValidatedBoxUpdatePayloadType,
 } from "@/domain/box";
+import { WIRE_FORMAT_VERSION } from "@/domain/common";
+import type { AIAgent } from "@/domain/config";
 import {
   EventSchema,
   ChatMessageEventType,
@@ -28,6 +31,7 @@ let lastClientId: string | undefined;
 interface EventStoreState {
   isConnected: boolean;
   hostId: string | null;
+  agents: AIAgent[];
   eventSourceInstance: EventSource | null;
 }
 
@@ -80,6 +84,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
     return {
       isConnected: false,
       hostId: null,
+      agents: getAIAgents(),
       eventSourceInstance: null,
 
       connect: (myId: string) => {
@@ -141,7 +146,22 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
       // it. `data` is already narrowed by the discriminated union — no casts.
       _handleMessage: (event: MessageEvent) => {
         try {
-          const parsedEvent = EventSchema.safeParse(JSON.parse(event.data));
+          const raw: unknown = JSON.parse(event.data);
+          if (
+            typeof raw === "object" &&
+            raw !== null &&
+            "v" in raw &&
+            typeof (raw as { v?: unknown }).v === "number" &&
+            (raw as { v: number }).v !== WIRE_FORMAT_VERSION
+          ) {
+            log.warn("sse", "Wire format version mismatch — reload to update", {
+              expected: WIRE_FORMAT_VERSION,
+              received: (raw as { v: number }).v,
+            });
+            return;
+          }
+
+          const parsedEvent = EventSchema.safeParse(raw);
           if (!parsedEvent.success) {
             log.error("sse", "Failed to parse event", {
               details: parsedEvent.error.flatten(),
@@ -160,7 +180,17 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
           } else if (data.type === "box") {
             useBoxStore.getState().handleBoxEvent(data);
           } else if (data.type === "host") {
-            set({ hostId: data.hostId });
+            // Hydrate box pose + velocity snapshots BEFORE promoting hostId so
+            // newly mounted dynamic RigidBodies start with the handoff state.
+            if (data.boxes) {
+              useBoxStore.getState().applyHandoffSnapshots(data.boxes);
+            }
+            if (data.agents && data.agents.length > 0) {
+              setAIAgents(data.agents);
+              set({ hostId: data.hostId, agents: data.agents });
+            } else {
+              set({ hostId: data.hostId });
+            }
           }
         } catch (error) {
           log.error("sse", "Error processing SSE message", {

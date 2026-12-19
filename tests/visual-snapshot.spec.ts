@@ -1,12 +1,20 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("Visual Snapshots", () => {
-  test("captures image of animation after 3 seconds", async ({ page }) => {
+  test("captures desktop entry and live world screenshots", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Planeo" })).toBeVisible();
+
+    await page.screenshot({
+      path: "test-results/entry-desktop.png",
+      fullPage: true,
+    });
 
     // Click the start overlay to reveal the canvas
     await page.locator("text=Click to Start").click();
-
     await page.waitForTimeout(3000);
 
     // Diagnostic artifact only — test-results/ is gitignored. (The committed
@@ -16,7 +24,49 @@ test.describe("Visual Snapshots", () => {
       fullPage: true,
     });
 
+    await page.getByRole("button", { name: /Open chat/i }).click();
+    await expect(
+      page.getByRole("heading", { name: "Shared Chat" }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: "test-results/loaded-chat-desktop.png",
+      fullPage: true,
+    });
+
     const canvas = page.locator("canvas");
     await expect(canvas).toBeVisible();
+  });
+
+  test("captures mobile entry, live HUD, and chat drawer screenshots", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Planeo" })).toBeVisible();
+    await page.screenshot({
+      path: "test-results/entry-mobile.png",
+      fullPage: true,
+    });
+
+    await page.locator("text=Click to Start").click();
+    await page.waitForTimeout(2500);
+    await page.screenshot({
+      path: "test-results/loaded-mobile.png",
+      fullPage: true,
+    });
+
+    await page.getByRole("button", { name: /Open chat/i }).click();
+    await expect(
+      page.getByRole("heading", { name: "Shared Chat" }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: "test-results/loaded-chat-mobile.png",
+      fullPage: true,
+    });
+
+    const hasHorizontalOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1,
+    );
+    expect(hasHorizontalOverflow).toBe(false);
   });
 });

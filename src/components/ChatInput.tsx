@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useState } from "react";
 
 import { useCommunicationStore } from "@/stores/communicationStore";
 
@@ -7,65 +7,44 @@ interface ChatInputProps {
 }
 
 export const ChatInput = ({ onSendMessage }: ChatInputProps) => {
+  const inputId = useId();
   const [message, setMessage] = useState("");
   const setChatInputFocused = useCommunicationStore(
     (s) => s.setChatInputFocused,
   );
 
-  const handleInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setMessage(event.target.value);
-  };
-
-  const handleSend = () => {
-    if (message.trim()) {
-      onSendMessage(message.trim());
-      setMessage("");
-    }
-  };
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      handleSend();
-    }
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    onSendMessage(trimmed);
+    setMessage("");
   };
 
   return (
-    <div
-      style={{ display: "flex", padding: "10px", borderTop: "1px solid #444" }}
-    >
+    <form className="chat-form" onSubmit={handleSubmit}>
+      <label htmlFor={inputId} className="visually-hidden">
+        Message agents and visitors
+      </label>
       <input
+        id={inputId}
+        className="chat-input"
         type="text"
         value={message}
-        onChange={handleInputChange}
-        onKeyDown={handleKeyDown}
+        onChange={(event) => setMessage(event.target.value)}
         // The focus flag gates the camera's WASD handling in Scene.
         onFocus={() => setChatInputFocused(true)}
         onBlur={() => setChatInputFocused(false)}
-        placeholder="Type a message..."
-        style={{
-          flexGrow: 1,
-          padding: "8px",
-          marginRight: "8px",
-          borderRadius: "4px",
-          border: "1px solid #555",
-          backgroundColor: "#333",
-          color: "#e0e0e0",
-        }}
+        placeholder="Say hi to Orion or Nova…"
+        maxLength={1000}
       />
       <button
-        onClick={handleSend}
-        style={{
-          padding: "8px 15px",
-          borderRadius: "4px",
-          border: "none",
-          backgroundColor: "#007bff",
-          color: "white",
-          cursor: "pointer",
-        }}
+        type="submit"
+        className="chat-send-btn"
+        disabled={!message.trim()}
       >
         Send
       </button>
-    </div>
+    </form>
   );
 };

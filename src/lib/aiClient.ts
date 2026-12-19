@@ -43,8 +43,15 @@ export const generateAiChatMessage = (
   chatHistory: Message[],
   agentId: string,
   writeToken?: string,
+  memorySummary?: string,
 ): Promise<ActionResult<Message>> =>
-  postAction("/api/ai/chat", { agentId, chatHistory }, writeToken);
+  postAction(
+    "/api/ai/chat",
+    memorySummary
+      ? { agentId, chatHistory, memorySummary }
+      : { agentId, chatHistory },
+    writeToken,
+  );
 
 export const synthesizeSpeechAction = (params: {
   text: string;

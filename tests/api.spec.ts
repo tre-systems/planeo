@@ -97,6 +97,21 @@ test.describe("API Robustness - POST /api/events", () => {
       expect(response.status()).toBe(400);
     });
 
+    test("should return 400 for mismatched wire-format version", async ({
+      request,
+    }) => {
+      const response = await request.post(API_ENDPOINT, {
+        data: {
+          v: 99,
+          type: "eyeUpdate",
+          id: "version-mismatch-eye",
+          p: [1, 2, 3],
+          t: Date.now(),
+        },
+      });
+      expect(response.status()).toBe(400);
+    });
+
     test("should return 200 for valid eye event", async ({ request }) => {
       const response = await request.post(API_ENDPOINT, {
         data: {
@@ -253,12 +268,51 @@ test.describe("API Robustness - GET /api/events SSE", () => {
     const receivedEvent = sseEvents.find((e) => e.includes(testEvent.id));
     expect(receivedEvent).toBeDefined();
     if (receivedEvent) {
-      expect(JSON.parse(receivedEvent)).toMatchObject(testEvent);
+      expect(JSON.parse(receivedEvent)).toMatchObject({ ...testEvent, v: 1 });
+    }
+
+    const hostEventRaw = sseEvents.find((e) => e.includes('"type":"host"'));
+    expect(hostEventRaw).toBeDefined();
+    if (hostEventRaw) {
+      const hostEvent = JSON.parse(hostEventRaw);
+      expect(hostEvent.v).toBe(1);
+      expect(Array.isArray(hostEvent.agents)).toBe(true);
+      expect(hostEvent.boxes).toBeDefined();
+      expect(hostEvent.boxes.box_1).toMatchObject({
+        lv: expect.any(Array),
+        av: expect.any(Array),
+      });
     }
 
     // Clean up: Close the SSE connection
     await page.evaluate(() => {
       (window as TestWindow)?.eventSource?.close();
     });
+  });
+});
+
+test.describe("PWA & Assets", () => {
+  test("serves manifest and service worker without intercepting /api", async ({
+    page,
+    request,
+  }) => {
+    const manifestRes = await request.get("/manifest.json");
+    expect(manifestRes.ok()).toBeTruthy();
+    const manifest = await manifestRes.json();
+    expect(manifest.name).toBe("Planeo");
+    expect(manifest.display).toBe("standalone");
+
+    const swRes = await request.get("/sw.js");
+    expect(swRes.ok()).toBeTruthy();
+    const swText = await swRes.text();
+    expect(swText).toContain("NetworkOnly");
+
+    await page.goto("/");
+    const registered = await page.evaluate(async () => {
+      if (!("serviceWorker" in navigator)) return false;
+      const registration = await navigator.serviceWorker.ready;
+      return Boolean(registration.active);
+    });
+    expect(registered).toBe(true);
   });
 });

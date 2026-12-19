@@ -15,6 +15,7 @@ import {
   type ParsedAIResponse,
 } from "../domain/aiAction";
 import { getAIAgentById, senderDisplayName } from "../domain/aiAgent";
+import { WIRE_FORMAT_VERSION } from "../domain/common";
 import { Message, MessageSchema } from "../domain/message";
 import { log } from "../lib/log";
 import { retry } from "../lib/retry";
@@ -54,7 +55,11 @@ const postChatMessageToEvents = async (
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ ...message, type: "chatMessage" as const }),
+      body: JSON.stringify({
+        v: WIRE_FORMAT_VERSION,
+        ...message,
+        type: "chatMessage" as const,
+      }),
     });
   } catch (error) {
     log.error("ai.broadcast", "Failed to broadcast via EVENT_HUB", {
@@ -68,6 +73,7 @@ export const generateAiChatMessage = async (
   chatHistory: Message[],
   aiUserId: string,
   writeToken?: string,
+  memorySummary?: string,
 ): Promise<ActionResult<Message>> => {
   // Validate before the guard so an invalid request can't burn a budget slot.
   const validated = ChatHistorySchema.safeParse(chatHistory);
@@ -83,6 +89,12 @@ export const generateAiChatMessage = async (
   }
 
   const agentName = senderDisplayName({ userId: aiUserId });
+  const boundedMemory =
+    memorySummary && memorySummary.trim().length > 0
+      ? memorySummary.trim().slice(0, 400)
+      : undefined;
+
+  const systemInstruction = `You are ${agentName}, an AI entity sharing a surreal 3D world of glowing grid floors and giant art cubes with humans and other AI entities. Respond as ${agentName} only — never prefix your message with a speaker name or speak for another entity. Keep your reply concise (one or two natural sentences).${boundedMemory ? `\nYour memory from exploring the world: ${boundedMemory}` : ""}`;
 
   const prompt =
     validated.data
@@ -90,7 +102,9 @@ export const generateAiChatMessage = async (
       .join("\n") + `\n${agentName}:`;
 
   try {
-    const aiResponseText = await generateTextCompletion(prompt);
+    const aiResponseText = await generateTextCompletion(prompt, {
+      systemInstruction,
+    });
 
     if (aiResponseText && aiResponseText.trim()) {
       const aiMessage: Message = {
@@ -180,7 +194,7 @@ export const generateAiActionAndChat = async (
     candidateCount: 1,
     // Enough headroom that the JSON object never truncates mid-structure —
     // a cut-off response fails parsing and wastes the whole billable call.
-    maxOutputTokens: 256,
+    maxOutputTokens: 320,
     responseMimeType: "application/json",
     // Constrained decoding: the model cannot emit fences or malformed JSON.
     responseSchema: aiResponseGeminiSchema,

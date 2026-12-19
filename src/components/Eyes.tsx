@@ -2,6 +2,7 @@ import { useFrame } from "@react-three/fiber";
 import { type RapierRigidBody } from "@react-three/rapier";
 import React, { useRef, useEffect } from "react";
 import { Vector3, Euler, Quaternion, Matrix4 } from "three";
+import { useShallow } from "zustand/react/shallow";
 
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
 import { useEyesStore, ManagedEye } from "@/stores/eyesStore";
@@ -24,8 +25,7 @@ export const Eyes = () => {
     {},
   );
 
-  const managedEyes = useEyesStore((s) => s.managedEyes);
-  const updateEyeAnimations = useEyesStore((s) => s.updateEyeAnimations);
+  const managedEyes = useEyesStore(useShallow((s) => s.managedEyes));
 
   useEffect(() => {
     const currentKeys = Object.keys(refs.current);
@@ -44,11 +44,12 @@ export const Eyes = () => {
     });
   }, [managedEyes]);
 
-  useFrame((_, delta) => {
-    updateEyeAnimations(delta);
+  useFrame(() => {
+    // Store animations advance in the single top-level SimulationTick loop.
+    const latestEyes = useEyesStore.getState().managedEyes;
 
-    for (const id in managedEyes) {
-      const eyeData = managedEyes[id];
+    for (const id in latestEyes) {
+      const eyeData = latestEyes[id];
       const rigidBodyRef = refs.current[id];
       const rigidBody = rigidBodyRef?.current;
 

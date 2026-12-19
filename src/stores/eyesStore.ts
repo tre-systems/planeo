@@ -5,6 +5,8 @@ import { immer } from "zustand/middleware/immer";
 import { EyeUpdateType } from "@/domain/event";
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
 
+import { computeConversationTargets } from "./eyePairing";
+
 // Render state for one eye. The Vector3/ShaderMaterial fields are class
 // instances immer does not draft: .copy()/.lerp() mutate them in place,
 // produce no new state, and notify no subscriber — they are only safe to
@@ -105,48 +107,14 @@ export const useEyesStore = create<EyesState & EyesActions>()(
         }
 
         // Pair up nearby eyes so each gazes at a conversational partner.
-        const eyeIds = Object.keys(state.managedEyes).filter(
-          (id) => id !== myId,
+        const targets = computeConversationTargets(
+          state.managedEyes,
+          myId,
+          CONVERSATION_DISTANCE_THRESHOLD,
         );
-        for (let i = 0; i < eyeIds.length; i++) {
-          const eye1 = state.managedEyes[eyeIds[i]];
-          if (!eye1 || eye1.status === "disappearing") continue;
-
-          // Drop the current partner if it left or drifted out of range.
-          if (eye1.conversationalTargetId) {
-            const targetEye = state.managedEyes[eye1.conversationalTargetId];
-            if (
-              !targetEye ||
-              targetEye.status === "disappearing" ||
-              eye1.position.distanceTo(targetEye.position) >
-                CONVERSATION_DISTANCE_THRESHOLD
-            ) {
-              eye1.conversationalTargetId = undefined;
-            }
-          }
-
-          // Otherwise pick the first free, in-range eye as a new partner. The
-          // pairing is one-way here; the partner links back on its own pass.
-          if (!eye1.conversationalTargetId) {
-            for (let j = 0; j < eyeIds.length; j++) {
-              if (i === j) continue;
-              const eye2 = state.managedEyes[eyeIds[j]];
-              if (
-                !eye2 ||
-                eye2.status === "disappearing" ||
-                eye2.conversationalTargetId
-              )
-                continue;
-
-              if (
-                eye1.position.distanceTo(eye2.position) <
-                CONVERSATION_DISTANCE_THRESHOLD
-              ) {
-                eye1.conversationalTargetId = eye2.id;
-                break;
-              }
-            }
-          }
+        for (const [id, targetId] of Object.entries(targets)) {
+          const eye = state.managedEyes[id];
+          if (eye) eye.conversationalTargetId = targetId;
         }
 
         for (const id in state.managedEyes) {

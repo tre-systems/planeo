@@ -27,6 +27,7 @@ import { log } from "../lib/log";
 
 import {
   buildAgentSeedEyes,
+  buildHostEvent,
   buildInitialBoxes,
   findStaleEyeIds,
   mergeBox,
@@ -122,7 +123,14 @@ export class EventHub extends DurableObject<Env> {
     for (const eye of this.eyes.values()) this.writeTo(subscriber, eye);
     for (const box of this.boxes.values()) this.writeTo(subscriber, box);
     if (this.host) {
-      this.writeTo(subscriber, { type: "host", hostId: this.host });
+      this.writeTo(
+        subscriber,
+        buildHostEvent(
+          this.host,
+          this.boxes,
+          parseAgentsConfig(this.agentsConfig),
+        ),
+      );
     }
 
     request.signal.addEventListener("abort", () => this.drop(subscriber));
@@ -169,7 +177,15 @@ export class EventHub extends DurableObject<Env> {
     const newHost = pickHost([...this.subs].map((s) => s.clientId));
     if (newHost !== this.host) {
       this.host = newHost;
-      if (this.host) this.broadcast({ type: "host", hostId: this.host });
+      if (this.host) {
+        this.broadcast(
+          buildHostEvent(
+            this.host,
+            this.boxes,
+            parseAgentsConfig(this.agentsConfig),
+          ),
+        );
+      }
     }
   }
 
@@ -227,7 +243,13 @@ export class EventHub extends DurableObject<Env> {
           { status: 400 },
         );
       }
-      this.setBox(validated.data.id, validated.data.p, validated.data.o);
+      this.setBox(
+        validated.data.id,
+        validated.data.p,
+        validated.data.o,
+        validated.data.lv,
+        validated.data.av,
+      );
     } else {
       // "box" and "host" are server → client only; accepting them silently
       // would hide client protocol drift.
@@ -254,8 +276,14 @@ export class EventHub extends DurableObject<Env> {
     this.broadcast(msg);
   }
 
-  private setBox(id: string, p: Vec3 | undefined, o: Vec3 | undefined): void {
-    const msg = mergeBox(this.boxes.get(id), { id, p, o }, Date.now());
+  private setBox(
+    id: string,
+    p: Vec3 | undefined,
+    o: Vec3 | undefined,
+    lv: Vec3 | undefined,
+    av: Vec3 | undefined,
+  ): void {
+    const msg = mergeBox(this.boxes.get(id), { id, p, o, lv, av }, Date.now());
     if (!msg) return;
     this.boxes.set(id, msg);
     this.broadcast(msg);

@@ -46,8 +46,8 @@ the same agents and boxes.
 | `src/main.tsx`             | React entry: mounts `App` under `StrictMode`.                                                                                                                                                                                                                                                                                                                                                          |
 | `src/App.tsx`              | `HomePage`. Mints a per-client `myId` (`nanoid(6)`), mounts the scene + chat UI, starts the text-chat and eye-sync hooks.                                                                                                                                                                                                                                                                              |
 | `src/components/Scene.tsx` | React Three Fiber host: opens the SSE connection, gates on the start overlay, owns the human camera and keyboard controls, renders the world.                                                                                                                                                                                                                                                          |
-| `src/components/`          | All client components: the R3F scene pieces (`Eye`/`Eyes`, `Box`, `AIAgentViews`, `StartOverlay`) and the DOM chat UI (`ChatWindow`, `ChatMessage`, `ChatInput`, `ChatToggleButton`).                                                                                                                                                                                                                  |
-| `src/hooks/`               | `useEventSource` (SSE in), `useEyePositionReporting` (position out), `useEyesDataSynchronizer`, `useAIAgentController` (agent vision + decisions; host only), `useAiChat` (text replies).                                                                                                                                                                                                              |
+| `src/components/`          | All client components: the R3F scene pieces (`Eye`/`Eyes`, `Box`, `AIAgentViews`, `StartOverlay`, `TouchControls`, `WorldStatusBar`) and the DOM chat UI (`ChatWindow`, `ChatMessage`, `ChatInput`, `ChatToggleButton`).                                                                                                                                                                               |
+| `src/hooks/`               | `useEventSource` (SSE in), `useEyePositionReporting` (position out, pure rules in `eyePositionReport.ts`), `useEyesDataSynchronizer`, `useAIAgentController` (agent vision + decisions; host only), `SimulationTick` (`useSimulationTick.ts`), `useAiChat` (multi-agent text replies, routing in `aiChatRouting.ts`).                                                                                  |
 | `src/server/eventHub.ts`   | The `EventHub` Durable Object: the single real-time authority (eyes, boxes, open SSE connections) and the SSE endpoint handler.                                                                                                                                                                                                                                                                        |
 | `src/server/`              | The rest of the Wrangler-only server code: `routes.ts` (HTTP handlers for the billable API routes), `ai.ts` (Gemini vision/action/chat), `tts.ts` (Google Cloud TTS via REST), `googleAI.ts` (Gemini client + model selection), `googleAuth.ts` (Web Crypto OAuth), `aiGuard.ts` (billable-call guards), `aiDecisionPrompt.ts` (decision prompt + responseSchema), `eventHubLogic.ts` (pure DO logic). |
 | `worker.ts`                | The whole server: re-exports `EventHub`, routes `/api/events` to the DO and the `/api/ai/*` + `/api/tts` POSTs to `src/server/routes.ts`, serves the Vite-built SPA from `dist/` for everything else.                                                                                                                                                                                                  |
@@ -55,7 +55,7 @@ the same agents and boxes.
 | `src/stores/`              | Zustand stores (see below).                                                                                                                                                                                                                                                                                                                                                                            |
 | `src/domain/`              | Zod schemas and shared constants (the data contracts).                                                                                                                                                                                                                                                                                                                                                 |
 | `wrangler.jsonc`           | Worker config: `main = worker.ts`, the `EVENT_HUB` Durable Object binding + migration, the `dist/` assets binding with SPA fallback, non-secret `vars`.                                                                                                                                                                                                                                                |
-| `vite.config.ts`           | The client build (SPA → `dist/`) and the dev server, which proxies `/api` to a running `wrangler dev`.                                                                                                                                                                                                                                                                                                 |
+| `vite.config.ts`           | The client build (SPA → `dist/`), Workers-compatible PWA service worker (`vite-plugin-pwa`, bypassing `/api/*`), and the dev server proxy for `/api` to a running `wrangler dev`.                                                                                                                                                                                                                      |
 
 ## Patterns
 
@@ -70,9 +70,12 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   no hand-written parallel types; derived views use `Omit`/`Pick` on the inferred
   type rather than re-declaring fields (`RawEyeRecord` in `rawEyeEventStore`).
   [`src/domain/`](src/domain/).
-- **Tagged unions for variants.** Wire events and AI actions are discriminated
-  unions keyed on `type`, giving exhaustive narrowing on both ends (`EventSchema`
-  in `event.ts`, `AIActionSchema` in `aiAction.ts`).
+- **Versioned tagged unions for variants.** Wire events carry a version
+  discriminant (`v`, defaulted and pinned to `WIRE_FORMAT_VERSION` in
+  `domain/common.ts`) so contract drift is rejected at both boundaries, and wire
+  events and AI actions are discriminated unions keyed on `type`, giving
+  exhaustive narrowing on both ends (`EventSchema` in `event.ts`,
+  `AIActionSchema` in `aiAction.ts`).
 - **Parse at the boundary.** Untrusted input is `safeParse`d where it enters the
   system and rejected on failure: the DO `POST`, the SSE message on the client,
   the LLM's JSON output, parsed secrets and config.
@@ -158,10 +161,10 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   down the AI loop, and malformed config falls back to defaults
   (`parseConfigInt`, `parseAgentsConfig`).
 - **The host paces the agent loop; the server enforces the floor.** The ~5 s
-  cadence between agent decisions is a client-side interval in the host's
-  `useFrame` (plus a 60 s client back-off after a refusal); `aiGuard`'s
-  per-agent minimum interval makes the pacing a server invariant rather than a
-  client courtesy.
+  cadence between agent decisions is a client-side interval driven by
+  `SimulationTick` on the host (plus a 60 s client back-off after a refusal);
+  `aiGuard`'s per-agent minimum interval makes the pacing a server invariant
+  rather than a client courtesy.
 - **Wrangler-bundled code imports relatively.** The whole server graph
   (`worker.ts` and everything under `src/server/`) is bundled by Wrangler, not
   Vite, so it imports domain schemas from specific files via relative paths —
@@ -183,9 +186,12 @@ rawEyeEventStore`, `chatMessage → communicationStore` with the own-echo
 - **Three-layer eye pipeline.** Network truth (`rawEyeEventStore`) → a synchronizer
   hook (`useEyesDataSynchronizer`) → animated render state (`eyesStore`); raw data
   and render/animation state never mix.
-- **Store-as-animation-engine.** Stores expose `update*Animations(delta)` that lerp
-  current→target, normalized by `delta * 60` so speed is frame-rate independent;
-  a component `useFrame` just calls it (`boxStore`, `eyesStore`).
+- **Single top-level animation tick.** `SimulationTick`
+  (`hooks/useSimulationTick.ts`) owns one clamped `useFrame` loop mounted ahead
+  of `Eyes` and `ServerDrivenBoxes`, advancing `eyesStore.updateEyeAnimations`,
+  `boxStore.updateBoxAnimations`, and the host's `useAIAgentController` tick in
+  order. Stores expose `update*Animations(delta)` that lerp current→target,
+  normalized by `delta * 60` so speed is frame-rate independent.
 - **Optimistic local update + server reconcile.** Local actions mutate immediately;
   the authoritative SSE echo overwrites later (and your own echo is dropped).
 - **Rate-limited egress.** Every outbound update path is throttled or
@@ -216,9 +222,10 @@ rawEyeEventStore`, `chatMessage → communicationStore` with the own-echo
   stored assignments (per-user TTS voice, per-box color).
 - **Functional core, imperative shell.** Decision logic is extracted into pure,
   deterministic modules that take `now`/inputs as parameters and are unit-tested
-  (`eventHubLogic.ts` split from the DO, `aiAgentMovement.ts`, `config.ts`);
-  the stateful shells (the DO, hooks) stay thin. Remaining inline pockets are
-  tracked in the backlog.
+  (`eventHubLogic.ts` split from the DO, `aiAgentMovement.ts`,
+  `eyePositionReport.ts`, `eyePairing.ts`, `aiChatRouting.ts`, `agentMemory.ts`,
+  `config.ts`, `utils.ts`, `retry.ts`); the stateful shells (the DO, hooks,
+  stores) stay thin.
 - **Structured logging, debug gated off in production.** All logging goes
   through `lib/log.ts` (one-line JSON with level + scope — greppable in
   Cloudflare observability); `log.debug` is compiled out of production builds.
@@ -233,12 +240,14 @@ rawEyeEventStore`, `chatMessage → communicationStore` with the own-echo
 ## Render & input
 
 [`Scene.tsx`](src/components/Scene.tsx) opens the SSE connection via
-`useEventSource`, then gates rendering on a local `isStarted` state. Until
-the user clicks the `StartOverlay`, nothing renders — the gate exists so the
-browser's autoplay policy will allow audio once interaction begins. After start
-it mounts a `<Canvas>` (camera at `[48, 20, 120]`, `fov 75`, `near 1`,
-`far 2500`, `preserveDrawingBuffer: true`) wrapping `<Physics>`, the world
-content, and the server-driven cubes, plus an `AIAgentViews` HUD.
+`useEventSource`, then gates rendering on `isStarted` lifted in `App.tsx`. Until
+the user activates the `StartOverlay` button, the atmospheric entry card is
+shown without floating HUD chrome — the gate unlocks browser autoplay for agent
+speech. After start it mounts a `<Canvas>` wrapped in an error boundary (camera
+at `[48, 20, 120]`, `fov 75`, `near 1`, `far 2500`, `preserveDrawingBuffer: true`)
+with `<Physics>`, `SimulationTick`, the world content, and the server-driven
+cubes, plus the responsive `AIAgentViews` HUD, `WorldStatusBar`, and touch
+controls on narrow/coarse-pointer devices.
 
 `CanvasContent` owns the human's first-person camera: WASD/QE/arrow-key controls
 (no mouse-look), integrated each frame with lerped velocity (`moveSpeed = 12`,
@@ -285,26 +294,34 @@ every 20 s. `useEyesDataSynchronizer` maps raw eye records into the animated
 
 ### Wire protocol
 
-| `type`        | Direction       | Payload                                                    |
-| ------------- | --------------- | ---------------------------------------------------------- |
-| `eyeUpdate`   | both            | `id`, `name?`, `p?` (position), `l?` (lookAt), `t`         |
-| `chatMessage` | both            | a `Message` (`id`, `userId`, `name?`, `text`, `timestamp`) |
-| `box`         | server → client | `id`, `p`, `o` (orientation), `c` (color), `t`             |
-| `boxUpdate`   | client → server | `id`, `p?`, `o?` (drives `setBox`)                         |
-| `host`        | server → client | `hostId` (the elected simulation host's client id)         |
+| `type`        | Direction       | Payload                                                                                      |
+| ------------- | --------------- | -------------------------------------------------------------------------------------------- |
+| `eyeUpdate`   | both            | `v`, `id`, `name?`, `p?` (position), `l?` (lookAt), `t`                                      |
+| `chatMessage` | both            | `v`, plus a `Message` (`id`, `userId`, `name?`, `text`, `timestamp`)                         |
+| `box`         | server → client | `v`, `id`, `p`, `o` (orientation), `c` (color), `lv?` / `av?` (velocities), `t`              |
+| `boxUpdate`   | client → server | `v`, `id`, `p?`, `o?`, `lv?` (linear velocity), `av?` (angular velocity) (drives `setBox`)   |
+| `host`        | server → client | `v`, `hostId`, `boxes?` (pose + velocity handoff snapshot), `agents?` (authoritative roster) |
+
+All inbound events accept omitted `v` as version `1` and reject mismatched
+versions. The `host` event carries the authoritative `agents` array (synced into
+`eventStore` and `domain/aiAgent.ts`) and per-box pose/velocity snapshots so
+newly elected hosts resume dynamic physics without freezing or resetting.
 
 ### Physics
 
 The world runs one Rapier `<Physics>` simulation. The cubes are simulated on the
 **host** only: there each box is a `dynamic` rigid body, and
-[`Box.tsx`](src/components/Box.tsx) transmits its pose (change-detected,
-rounded) as `boxUpdate` events. On every other client the same boxes are
-`kinematicPosition` bodies that follow the `box` events the host produces (lerped
-toward the target by `boxStore.updateBoxAnimations`). The `RigidBody` is keyed on
-the host/viewer role, so it cleanly remounts with the right body type when the
-host changes. Eyes (users and agents) are `kinematicPosition` bodies with a
-`BallCollider` (radius `EYE_RADIUS`): driven by input/AI rather than gravity, but
-able to nudge the dynamic cubes.
+[`Box.tsx`](src/components/Box.tsx) transmits its pose and linear/angular
+velocities (`lv`/`av`, rounded, plus a rest update when a moving box settles) as
+`boxUpdate` events. On every other client the same boxes are `kinematicPosition`
+bodies that follow the `box` events the host produces (lerped toward the target
+by `boxStore.updateBoxAnimations`). The `RigidBody` is keyed on the host/viewer
+role so it cleanly remounts when the host changes; on promotion, `eventStore`
+hydrates the `host` event's box pose and velocity snapshots into `boxStore`
+before flipping `hostId`, and each remounted dynamic body consumes and applies
+its `lv`/`av` once. Eyes (users and agents) are `kinematicPosition` bodies with
+a `BallCollider` (radius `EYE_RADIUS`): driven by input/AI rather than gravity,
+but able to nudge the dynamic cubes.
 
 Each cube also shows a piece of art on one randomly chosen face (the other five
 keep the box color). The image and face are picked once per client with
@@ -327,49 +344,55 @@ Two Gemini models back them, both via the `@google/genai` client keyed by
 ### Vision + movement loop
 
 [`useAIAgentController`](src/hooks/useAIAgentController.ts) runs inside the
-Canvas, but its frame loop only does work on the elected **host** (the `hostId`
-from `eventStore` equals this client's id); on every other client it
-early-returns, so each agent is driven exactly once. For each agent (other than
-the local user) it allocates an offscreen `PerspectiveCamera` and a `320×200`
-`WebGLRenderTarget`. On the host a single `useFrame` drives two cadences:
+Canvas through `SimulationTick`, returning a `tickAgents(now)` callback that
+only does work on the elected **host** (the `hostId` from `eventStore` equals
+this client's id); on every other client it early-returns, so each agent is
+driven exactly once. For each agent (other than the local user) it allocates an
+offscreen `PerspectiveCamera` and a `320×200` `WebGLRenderTarget`. On the host
+the unified tick drives two cadences:
 
 - **Visual update** every `100 ms` (~10 FPS): render the scene from the agent's
   eye, read + vertically flip the pixels into a JPEG data URL, and push it to
   `aiVisionStore` for the HUD thumbnail.
 - **Decision** every `~5 s` (the agent-loop rate limiter), guarded by a per-agent
   in-flight lock: send the latest thumbnail, the last 10 chat messages, and the
-  agent's self state (position, heading, and its last 5 actions — the model's
-  short-term memory) to the Worker's `POST /api/ai/decision` route (through the
-  typed wrapper in [`src/lib/aiClient.ts`](src/lib/aiClient.ts), which carries
-  the write token as an `Authorization: Bearer` header), then apply
-  the returned action locally — `move` translates along the forward vector by
+  agent's self state (position, heading, its last 5 actions, and a compact
+  rolling `memorySummary` <= 400 chars built by `domain/agentMemory.ts` from
+  evicted actions, explored XZ bounds, and model `memoryNote`s) to the Worker's
+  `POST /api/ai/decision` route (through [`src/lib/aiClient.ts`](src/lib/aiClient.ts),
+  carrying the write token as an `Authorization: Bearer` header), then apply the
+  returned action locally — `move` translates along the forward vector by
   `distance × 10`; `turn` rotates the look-at about Y by `degrees`. The new
   position is reported back over SSE. A refusal (`unauthorized`/`rate-limited`)
   backs the agent off for 60 s instead of retrying on the next cadence tick.
 
 [`generateAiActionAndChat`](src/server/ai.ts) is the server side, behind
 `POST /api/ai/decision` ([`src/server/routes.ts`](src/server/routes.ts)). The
-static "newly-awakened, disoriented" persona goes in
-`systemInstruction` (byte-identical every call, so the changing parts come
-last — the ordering Gemini's implicit prefix caching wants); the dynamic turn
-(name, pose, recent actions, chat history, then the image) goes in the user
-content. The response is constrained-decoded against a Gemini
-`responseSchema` (`temperature 0.4`, `maxOutputTokens 256`), so fences and
-malformed JSON are impossible; the result is still validated against
-`AIResponseSchema` (`{ chatMessage?, action }`), which also enforces the
-ranges `Schema` cannot express. If there's a chat message it broadcasts it to
+static "newly-awakened, disoriented" persona goes in `systemInstruction`
+(byte-identical every call, so the changing parts come last — the ordering
+Gemini's implicit prefix caching wants); the dynamic turn (name, pose, rolling
+long-term memory, recent actions, chat history, then the image) goes in the user
+content. The response is constrained-decoded against a Gemini `responseSchema`
+(`temperature 0.4`, `maxOutputTokens 320`), so fences and malformed JSON are
+impossible; the result is still validated against `AIResponseSchema`
+(`{ chatMessage?, memoryNote?, action }`), which also enforces the ranges and
+lengths `Schema` cannot express. If there's a chat message it broadcasts it to
 the `EventHub` DO via the `EVENT_HUB` binding (on the `env` threaded from
-`worker.ts`) and returns the action. Pacing is the host's job: the `~5 s` cadence lives in
-`useAIAgentController`'s frame loop, so the action returns as soon as Gemini
-does.
+`worker.ts`) and returns the action. Pacing is the host's job: the `~5 s` cadence
+lives in `useAIAgentController`, so the action returns as soon as Gemini does.
 
 ### Text chat replies
 
-[`useAiChat`](src/hooks/useAiChat.ts) (page-level) watches the chat. When the
-most recent message is from the human user, after a `1500–2500 ms` delay it asks
-**only the first agent** to reply via `POST /api/ai/chat` (text-only) and
-broadcasts the result. The pending reply is keyed to the human message id, so
-agent chatter arriving in the meantime doesn't cancel it.
+[`useAiChat`](src/hooks/useAiChat.ts) (page-level) watches the chat and routes
+human messages across all configured agents via
+[`aiChatRouting.ts`](src/hooks/aiChatRouting.ts): direct name mentions pick the
+mentioned agent(s) in order (capped at 2), group prompts ("both", "everyone",
+"you two", etc.) elicit staggered replies from up to 2 agents (`1500–2500 ms`
+and `3900–5100 ms`), and general messages rotate round-robin away from the last
+responder. Each request passes the agent's rolling `memorySummary` from
+`agentMemoryStore` and a per-agent `systemInstruction` so replies stay in
+character without impersonating peers. Pending replies are keyed to the human
+message id, so agent chatter arriving in the meantime doesn't cancel them.
 
 ## Audio / TTS
 
@@ -382,22 +405,27 @@ gRPC `@google-cloud/*` client cannot run on the Workers runtime. It
 deterministically assigns each `userId` one of 24 Chirp3-HD voices (by hash),
 synthesizes MP3, and returns base64.
 [`ChatMessage.tsx`](src/components/ChatMessage.tsx) calls it client-side (the
-`synthesizeSpeechAction` wrapper in `aiClient.ts`) for each
-incoming message (skipping the user's own and `/`-commands) and plays the audio.
+`synthesizeSpeechAction` wrapper in `aiClient.ts`) once on arrival for each
+incoming message (skipping the user's own, `/`-commands, and muted sessions),
+caches the synthesized MP3 data URL per message, and exposes per-message status
+and playback controls (`synthesizing`, `playing` + Stop, autoplay `blocked` +
+Play, `played` + Replay, and `error` + Retry). A voice mute toggle in the chat
+header pauses automatic synthesis while still allowing on-demand playback.
 Disabled when the build-time `VITE_TTS_ENABLED` is exactly `"false"` (the
 client never calls the route) or the server-side `TTS_ENABLED` is `"false"`
 (the route refuses).
 
 ## State (Zustand stores)
 
-| Store                | Holds                                                                                                                                                  |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `communicationStore` | Chat messages + chat-UI flags (`isChatVisible`, input focus).                                                                                          |
-| `eventStore`         | The `EventSource` connection, the direct SSE fan-out to the other stores, and outbound senders (`sendChatMessage`, per-box throttled `sendBoxUpdate`). |
-| `rawEyeEventStore`   | Raw per-id eye records (`p`, `l`, `t`) straight off SSE.                                                                                               |
-| `eyesStore`          | The rendered/animated eyes (Three `Vector3`/`ShaderMaterial`, opacity, scale, proximity-based conversation pairing).                                   |
-| `boxStore`           | Animated cube state (current/target position + orientation, color), lerped each frame.                                                                 |
-| `aiVisionStore`      | The latest agent-view thumbnails for the HUD.                                                                                                          |
+| Store                | Holds                                                                                                                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `communicationStore` | Chat messages, UI flags (`isChatVisible`, input focus, `isSpeechMuted`), and `unreadCount`.                                                                                                        |
+| `eventStore`         | The `EventSource` connection, authoritative `agents` roster, direct SSE fan-out (including `host` handoff hydration), and outbound senders (`sendChatMessage`, per-box throttled `sendBoxUpdate`). |
+| `rawEyeEventStore`   | Raw per-id eye records (`p`, `l`, `t`) straight off SSE.                                                                                                                                           |
+| `eyesStore`          | The rendered/animated eyes (Three `Vector3`/`ShaderMaterial`, opacity, scale, mutual proximity pairing via `eyePairing.ts`).                                                                       |
+| `boxStore`           | Animated cube state (current/target position + orientation, pending handoff velocity snapshot, color), lerped each frame.                                                                          |
+| `agentMemoryStore`   | Per-agent rolling memory (last 5 actions, evicted counters, explored XZ bounds, notes) shared between `useAIAgentController` and `useAiChat`.                                                      |
+| `aiVisionStore`      | The latest agent-view thumbnails for the HUD.                                                                                                                                                      |
 
 ### Eye lifecycle
 
@@ -434,21 +462,22 @@ Secrets (`GOOGLE_AI_API_KEY`, `GOOGLE_APP_CREDS_JSON`) are set with
 build-time: Vite inlines them into the client bundle from `.env`/`.env.local`
 (or the shell) at `vite build`.
 
-| Variable                 | Required | Purpose                                                                                                                                                                                      | Set via          | Default                 |
-| ------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------- |
-| `GOOGLE_AI_API_KEY`      | for AI   | Gemini client (text + vision).                                                                                                                                                               | secret           | —                       |
-| `GOOGLE_APP_CREDS_JSON`  | for TTS  | Google Cloud service-account JSON for Chirp3 TTS.                                                                                                                                            | secret           | —                       |
-| `AI_AGENTS_CONFIG`       | no       | JSON array of `{ id, displayName }` agents. Server/DO only — not a `VITE_` var, so client bundles always use the defaults (a custom config desyncs client-side agent identity; see backlog). | `wrangler.jsonc` | Orion + Nova            |
-| `TOTAL_AGENTS`           | no       | How many agents get eye positions.                                                                                                                                                           | `wrangler.jsonc` | `0`                     |
-| `NUMBER_OF_BOXES`        | no       | Physics cubes to spawn.                                                                                                                                                                      | `wrangler.jsonc` | `5`                     |
-| `VITE_TTS_ENABLED`       | no       | Set to `"false"` to build a client that never calls TTS.                                                                                                                                     | `.env` at build  | enabled                 |
-| `TTS_ENABLED`            | no       | Server-side TTS kill switch: `"false"` makes `/api/tts` refuse.                                                                                                                              | secret/env       | enabled                 |
-| `GOOGLE_TEXT_MODEL`      | no       | Gemini model for text chat.                                                                                                                                                                  | secret/env       | `gemini-3.1-flash-lite` |
-| `GOOGLE_VISION_MODEL`    | no       | Gemini model for the vision/action loop.                                                                                                                                                     | secret/env       | `gemini-3.1-flash-lite` |
-| `WORLD_WRITE_TOKEN`      | no       | Write gate: only bearers may POST events or invoke the Gemini routes.                                                                                                                        | secret           | open world              |
-| `VITE_WORLD_WRITE_TOKEN` | no       | The same token, inlined into trusted-writer client builds.                                                                                                                                   | `.env` at build  | —                       |
-| `RATE_LIMIT_AI_HOURLY`   | no       | Rolling one-hour budget for the billable Gemini actions (per isolate).                                                                                                                       | secret/env       | `2000`                  |
-| `RATE_LIMIT_TTS_HOURLY`  | no       | Rolling one-hour budget for TTS synthesis (per isolate).                                                                                                                                     | secret/env       | `240`                   |
+| Variable                 | Required | Purpose                                                                                                                                                                                                 | Set via          | Default                 |
+| ------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------- |
+| `GOOGLE_AI_API_KEY`      | for AI   | Gemini client (text + vision).                                                                                                                                                                          | secret           | —                       |
+| `GOOGLE_APP_CREDS_JSON`  | for TTS  | Google Cloud service-account JSON for Chirp3 TTS.                                                                                                                                                       | secret           | —                       |
+| `AI_AGENTS_CONFIG`       | no       | JSON array of `{ id, displayName }` agents. The DO broadcasts the parsed roster on `host` events so connected clients stay synchronized; set `VITE_AI_AGENTS_CONFIG` for matching pre-connect defaults. | `wrangler.jsonc` | Orion + Nova            |
+| `VITE_AI_AGENTS_CONFIG`  | no       | Optional build-time JSON matching `AI_AGENTS_CONFIG` before the SSE `host` event arrives.                                                                                                               | `.env` at build  | Orion + Nova            |
+| `TOTAL_AGENTS`           | no       | How many agents get eye positions.                                                                                                                                                                      | `wrangler.jsonc` | `0`                     |
+| `NUMBER_OF_BOXES`        | no       | Physics cubes to spawn.                                                                                                                                                                                 | `wrangler.jsonc` | `5`                     |
+| `VITE_TTS_ENABLED`       | no       | Set to `"false"` to build a client that never calls TTS.                                                                                                                                                | `.env` at build  | enabled                 |
+| `TTS_ENABLED`            | no       | Server-side TTS kill switch: `"false"` makes `/api/tts` refuse.                                                                                                                                         | secret/env       | enabled                 |
+| `GOOGLE_TEXT_MODEL`      | no       | Gemini model for text chat.                                                                                                                                                                             | secret/env       | `gemini-3.1-flash-lite` |
+| `GOOGLE_VISION_MODEL`    | no       | Gemini model for the vision/action loop.                                                                                                                                                                | secret/env       | `gemini-3.1-flash-lite` |
+| `WORLD_WRITE_TOKEN`      | no       | Write gate: only bearers may POST events or invoke the Gemini routes.                                                                                                                                   | secret           | open world              |
+| `VITE_WORLD_WRITE_TOKEN` | no       | The same token, inlined into trusted-writer client builds.                                                                                                                                              | `.env` at build  | —                       |
+| `RATE_LIMIT_AI_HOURLY`   | no       | Rolling one-hour budget for the billable Gemini actions (per isolate).                                                                                                                                  | secret/env       | `2000`                  |
+| `RATE_LIMIT_TTS_HOURLY`  | no       | Rolling one-hour budget for TTS synthesis (per isolate).                                                                                                                                                | secret/env       | `240`                   |
 
 ### Cost & write protection
 
@@ -470,13 +499,16 @@ carry their own guards ([`src/server/aiGuard.ts`](src/server/aiGuard.ts),
 
 ## Build & deploy
 
-The client is a **Vite + React SPA**: `vite build` compiles it into `dist/`,
-and the **Cloudflare Worker** serves it through the `ASSETS` binding with
-single-page-app fallback. [`vite.config.ts`](vite.config.ts) configures the
-client build and dev proxy; [`wrangler.jsonc`](wrangler.jsonc) the Worker —
-`main` is [`worker.ts`](worker.ts), with the `EVENT_HUB` Durable Object binding
-plus its `new_sqlite_classes` migration, the `dist/` assets directory, and the
-non-secret `vars`.
+The client is a **Vite + React SPA**: `vite build` compiles it into `dist/`
+(including a Workbox service worker `sw.js` generated by `vite-plugin-pwa`,
+which precaches the app shell/art/WASM while keeping `/api/*` `NetworkOnly` and
+out of `navigateFallback`), and the **Cloudflare Worker** serves it through the
+`ASSETS` binding with single-page-app fallback. [`vite.config.ts`](vite.config.ts)
+configures the client build, PWA plugin, and dev proxy;
+[`wrangler.jsonc`](wrangler.jsonc) configures the Worker — `main` is
+[`worker.ts`](worker.ts), with the `EVENT_HUB` Durable Object binding plus its
+`new_sqlite_classes` migration, the `dist/` assets directory, and the non-secret
+`vars`.
 
 - `npm run dev` — Vite dev server (<http://localhost:5173>) with hot reload.
   It serves the UI and proxies `/api` to a Worker on port 8787 — run

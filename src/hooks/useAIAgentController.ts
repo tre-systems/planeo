@@ -1,10 +1,9 @@
-import { useThree, useFrame } from "@react-three/fiber";
+import { useThree } from "@react-three/fiber";
 import { useEffect, useRef, useCallback } from "react";
 import { PerspectiveCamera, WebGLRenderTarget } from "three";
 
 import type { AIAction, AgentSelfState } from "@/domain/aiAction";
-import { getAIAgents } from "@/domain/aiAgent";
-import type { Vec3 as DomainVec3 } from "@/domain/common";
+import { WIRE_FORMAT_VERSION, type Vec3 as DomainVec3 } from "@/domain/common";
 import {
   ValidatedEyeUpdatePayloadSchema,
   type EyeUpdateType,
@@ -19,6 +18,7 @@ import { postWorldEvent } from "@/lib/eventEgress";
 import { log } from "@/lib/log";
 import { roundArray } from "@/lib/utils";
 import { worldWriteToken } from "@/lib/worldAuth";
+import { useAgentMemoryStore } from "@/stores/agentMemoryStore";
 import { useAIVisionStore } from "@/stores/aiVisionStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
@@ -36,20 +36,18 @@ const DECISION_MAKING_INTERVAL_MS = 5000;
 // refusals are certain to repeat, so back off well past the normal cadence.
 const REFUSAL_BACKOFF_MS = 60_000;
 const MOVEMENT_DISTANCE_MULTIPLIER = 10;
-// How many recent actions each agent carries into its next prompt (must not
-// exceed AgentSelfStateSchema's cap).
-const ACTION_MEMORY_LENGTH = 5;
 
+// Host-only agent vision & decision controller. Returns a `tickAgents(now)`
+// callback driven by the single top-level SimulationTick loop instead of
+// registering an independent useFrame.
 export const useAIAgentController = (myId: string) => {
   const { gl, scene: mainScene } = useThree();
-  const agents = getAIAgents();
+  const agents = useEventStore((s) => s.agents);
   // Only the elected host drives the AI agents (renders their views, requests
   // decisions, and broadcasts movement). Everyone else just watches the agents
   // move via the eyeUpdate events the host posts to the DO. The isConnected
   // gate stops a disconnected ex-host from double-driving on a stale election.
   const isHost = useEventStore((s) => s.isConnected && s.hostId === myId);
-  const messages = useCommunicationStore((s) => s.messages);
-  const managedEyes = useEyesStore((s) => s.managedEyes);
   const updateAIAgentTarget = useEyesStore((s) => s.updateAIAgentTarget);
   const setAIAgentView = useAIVisionStore((s) => s.setAIAgentView);
 
@@ -59,9 +57,11 @@ export const useAIAgentController = (myId: string) => {
   const lastVisualUpdateTime = useRef<Record<string, number>>({});
   const lastDecisionTime = useRef<Record<string, number>>({});
   const decisionProcessingLock = useRef<Set<string>>(new Set());
-  // Per-agent ring buffer of applied actions, sent with each decision so the
-  // model can see (and break) its own repetition loops.
-  const lastActionsRef = useRef<Record<string, AIAction[]>>({});
+
+  const isHostRef = useRef(isHost);
+  isHostRef.current = isHost;
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
 
   useEffect(() => {
     // Cameras and render targets are only used by the host's capture loop;
@@ -107,7 +107,7 @@ export const useAIAgentController = (myId: string) => {
 
   const extractImageDataFromRenderer = useCallback(
     (agentId: string): string | null => {
-      const agentState = managedEyes[agentId];
+      const agentState = useEyesStore.getState().managedEyes[agentId];
       const aiCamera = aiCameraRefs.current[agentId];
       const aiRenderTarget = aiRenderTargetRefs.current[agentId];
 
@@ -123,7 +123,7 @@ export const useAIAgentController = (myId: string) => {
 
       return captureView(gl, mainScene, aiCamera, aiRenderTarget);
     },
-    [gl, mainScene, managedEyes],
+    [gl, mainScene],
   );
 
   const updateLiveView = useCallback(
@@ -148,22 +148,29 @@ export const useAIAgentController = (myId: string) => {
           return;
         }
 
-        const chatHistory = messages.slice(-10);
+        const chatHistory = useCommunicationStore
+          .getState()
+          .messages.slice(-10);
 
         // The agent's own situation: pose from the animated eye state, plus
-        // its recent actions — without these each call is an amnesiac frame.
-        const agentState = managedEyes[agentId];
+        // its recent actions and rolling long-term memory summary.
+        const agentState = useEyesStore.getState().managedEyes[agentId];
         if (!agentState) return; // extractImageDataFromRenderer already checked
         const dirX = agentState.lookAt.x - agentState.position.x;
         const dirZ = agentState.lookAt.z - agentState.position.z;
+        const roundedPos = roundArray([
+          agentState.position.x,
+          agentState.position.z,
+        ]) as [number, number];
+        const memory = useAgentMemoryStore.getState().getSelfMemory(agentId);
         const selfState: AgentSelfState = {
-          position: roundArray([
-            agentState.position.x,
-            agentState.position.z,
-          ]) as [number, number],
+          position: roundedPos,
           headingDeg:
             Math.round(((Math.atan2(dirX, dirZ) * 180) / Math.PI) * 10) / 10,
-          lastActions: lastActionsRef.current[agentId] ?? [],
+          lastActions: memory.lastActions,
+          ...(memory.memorySummary
+            ? { memorySummary: memory.memorySummary }
+            : {}),
         };
 
         log.debug("ai.controller", "Requesting decision", {
@@ -196,11 +203,16 @@ export const useAIAgentController = (myId: string) => {
 
         const movementAction: AIAction = decision.value.action;
 
-        // Remember the decision (including "none") for the next prompt.
-        const history = lastActionsRef.current[agentId] ?? [];
-        lastActionsRef.current[agentId] = [...history, movementAction].slice(
-          -ACTION_MEMORY_LENGTH,
-        );
+        // Fold the decision (including "none") and optional note into the
+        // agent's rolling long-term memory.
+        useAgentMemoryStore
+          .getState()
+          .recordDecision(
+            agentId,
+            movementAction,
+            roundedPos,
+            decision.value.memoryNote,
+          );
 
         if (movementAction && movementAction.type !== "none") {
           log.debug("ai.controller", "Executing movement", {
@@ -219,6 +231,7 @@ export const useAIAgentController = (myId: string) => {
             updateAIAgentTarget(agentId, newPosition, newLookAt);
 
             const eyeUpdatePayload: EyeUpdateType = {
+              v: WIRE_FORMAT_VERSION,
               type: "eyeUpdate",
               id: agentId,
               p: roundArray([
@@ -269,38 +282,35 @@ export const useAIAgentController = (myId: string) => {
         decisionProcessingLock.current.delete(agentId);
       }
     },
-    [
-      extractImageDataFromRenderer,
-      messages,
-      managedEyes,
-      updateAIAgentTarget,
-      // generateAiActionAndChat is a server action, typically stable
-    ],
+    [extractImageDataFromRenderer, updateAIAgentTarget],
   );
 
-  useFrame(() => {
-    if (!isHost || agents.length === 0) return;
-    const now = Date.now();
+  return useCallback(
+    (now: number) => {
+      const currentAgents = agentsRef.current;
+      if (!isHostRef.current || currentAgents.length === 0) return;
 
-    for (const agent of agents) {
-      if (agent.id === myId) continue;
+      for (const agent of currentAgents) {
+        if (agent.id === myId) continue;
 
-      if (
-        now - (lastVisualUpdateTime.current[agent.id] || 0) >
-        VISUAL_UPDATE_INTERVAL_MS
-      ) {
-        updateLiveView(agent.id);
-        lastVisualUpdateTime.current[agent.id] = now;
-      }
+        if (
+          now - (lastVisualUpdateTime.current[agent.id] || 0) >
+          VISUAL_UPDATE_INTERVAL_MS
+        ) {
+          updateLiveView(agent.id);
+          lastVisualUpdateTime.current[agent.id] = now;
+        }
 
-      if (
-        now - (lastDecisionTime.current[agent.id] || 0) >
-        DECISION_MAKING_INTERVAL_MS
-      ) {
-        if (!decisionProcessingLock.current.has(agent.id)) {
-          handleAIDecisionAndAction(agent.id);
+        if (
+          now - (lastDecisionTime.current[agent.id] || 0) >
+          DECISION_MAKING_INTERVAL_MS
+        ) {
+          if (!decisionProcessingLock.current.has(agent.id)) {
+            handleAIDecisionAndAction(agent.id);
+          }
         }
       }
-    }
-  });
+    },
+    [handleAIDecisionAndAction, myId, updateLiveView],
+  );
 };

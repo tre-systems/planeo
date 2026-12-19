@@ -39,6 +39,33 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  build: {
+    // Rapier WASM is intentionally bundled into its own long-term vendor chunk.
+    chunkSizeWarningLimit: 3200,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "rapier-vendor",
+              test: /node_modules\/(@dimforge|@react-three\/rapier)/,
+              priority: 30,
+            },
+            {
+              name: "three-vendor",
+              test: /node_modules\/(three|@react-three|postprocessing|troika)/,
+              priority: 20,
+            },
+            {
+              name: "react-vendor",
+              test: /node_modules\/(react|react-dom|zustand|immer|zod|scheduler)/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       "/api": "http://localhost:8787",

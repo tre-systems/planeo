@@ -4,7 +4,7 @@
 // the EventHub write gate:
 //
 // - With WORLD_WRITE_TOKEN set, callers must present the token (the host
-//   client passes NEXT_PUBLIC_WORLD_WRITE_TOKEN through the action arguments).
+//   client passes VITE_WORLD_WRITE_TOKEN as an Authorization: Bearer header).
 // - A rolling one-hour global budget caps total Gemini calls regardless.
 // - A per-agent minimum decision interval enforces the host's ~5 s pacing
 //   server-side, so a buggy or hostile caller can't drain the hourly budget
@@ -13,6 +13,8 @@
 // In-memory state is exact on a single server (the laptop/self-host case)
 // and best-effort per isolate on Workers — a circuit-breaker, not auth.
 import { parseConfigInt } from "../domain/config";
+
+import { tokensEqual } from "./tokenCompare";
 
 import type { ActionFailureReason } from "../domain/actionResult";
 
@@ -25,7 +27,7 @@ export const aiCallBlocked = (
   writeToken?: string,
 ): ActionFailureReason | undefined => {
   const required = process.env["WORLD_WRITE_TOKEN"] || "";
-  if (required && writeToken !== required) {
+  if (required && !tokensEqual(writeToken, required)) {
     return "unauthorized";
   }
 

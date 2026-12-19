@@ -3,9 +3,9 @@
 // the physics boxes, and the set of open SSE connections, and broadcasts changes
 // to all subscribers.
 //
-// Bundled by Wrangler (not Next), so it imports domain schemas from their
+// Bundled by Wrangler (not Vite), so it imports domain schemas from their
 // specific files via relative paths — never "@/domain" or modules that read
-// process.env at load time (e.g. aiAgent.ts -> @/lib/env).
+// process.env at load time.
 import { DurableObject } from "cloudflare:workers";
 
 import {
@@ -34,6 +34,7 @@ import {
   mergeEye,
   pickHost,
 } from "./eventHubLogic";
+import { tokensEqual } from "./tokenCompare";
 
 import type { Vec3 } from "../domain/common";
 
@@ -197,7 +198,8 @@ export class EventHub extends DurableObject<Env> {
     const requiredToken = (this.env.WORLD_WRITE_TOKEN as string) || "";
     if (requiredToken) {
       const auth = request.headers.get("authorization") ?? "";
-      if (auth !== `Bearer ${requiredToken}`) {
+      const provided = auth.startsWith("Bearer ") ? auth.slice(7) : undefined;
+      if (!tokensEqual(provided, requiredToken)) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
     }

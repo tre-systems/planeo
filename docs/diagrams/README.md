@@ -17,7 +17,7 @@ live here as Graphviz; small ones live inline as Mermaid in the prose docs.
 Color coding by domain (shared with the Antenna / swade-toolbox diagram style):
 
 - **Blue** — the browser client (3D scene, stores, hooks) and external APIs.
-- **Green** — server-side code (the Next.js app / server actions).
+- **Green** — server-side code (Worker API routes and static assets).
 - **Teal** — the EventHub Durable Object (the shared-world authority).
 - **Purple** — pure transform code (no I/O, no store writes).
 - **Red** — refusal / error paths (guard rejections, back-off).

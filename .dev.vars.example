@@ -3,8 +3,9 @@
 # In production these are set with `wrangler secret put <NAME>`.
 #
 # Client build-time variables are separate: anything prefixed VITE_
-# (VITE_WORLD_WRITE_TOKEN, VITE_TTS_ENABLED) is inlined into the browser
-# bundle by Vite — set those in .env / .env.local (or the shell), not here.
+# (VITE_WORLD_WRITE_TOKEN, VITE_AI_AGENTS_CONFIG, VITE_TTS_ENABLED) is inlined
+# into the browser bundle by Vite — set those in .env / .env.local (or the
+# shell), not here.
 
 # Gemini text + vision (required for AI agents to think/speak).
 GOOGLE_AI_API_KEY=

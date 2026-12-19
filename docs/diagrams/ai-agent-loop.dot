@@ -49,7 +49,7 @@ digraph PlaneoAIAgentLoop {
     graph [
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#1f5fbf"><B>HOST CLIENT — useAIAgentController (per agent, in the Canvas)</B></FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#1f5fbf"><B>HOST CLIENT — SimulationTick → useAIAgentController</B></FONT></TD></TR>
           <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#496f9f">Only the elected host runs this loop; other clients just watch the agents move.</FONT></TD></TR>
         </TABLE>
       >,
@@ -59,7 +59,7 @@ digraph PlaneoAIAgentLoop {
     visual [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Visual update — every 100 ms</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">offscreen render 320×200</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     hud [label=<<B>aiVisionStore → AIAgentViews HUD</B>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     tick [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Decision — every ~5 s</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">guarded by a per-agent in-flight lock</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
-    decide [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>generateAiActionAndChat</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">agentId · image · last 10 messages · write token</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    decide [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>generateAiActionAndChat</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">agentId · image · last 10 msgs · selfState + memorySummary</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     apply [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Apply action</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">move = forward × 10 · turn = degrees</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     target [label=<<B>eyesStore.updateAIAgentTarget</B>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     reportback [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eyeUpdate → postWorldEvent</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">new position to the hub</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
@@ -80,8 +80,8 @@ digraph PlaneoAIAgentLoop {
       color="#b8e5c8", fillcolor="#f4fbf6", style="rounded,filled", penwidth=1.8, margin=18
     ];
     guards [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Guards pass?</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">write token · hourly budget · per-agent cadence</FONT></TD></TR></TABLE>>, shape=diamond, style=filled, width=3.4, height=1.2, fillcolor="#ffffff", color="#1f2f46"];
-    prompt [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Build prompt</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">persona + image + chat history</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
-    valid [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Valid JSON?</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">AIResponseSchema</FONT></TD></TR></TABLE>>, shape=diamond, style=filled, width=3.0, height=1.1, fillcolor="#ffffff", color="#1f2f46"];
+    prompt [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Build prompt</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">persona + rolling memory + recent actions + chat + image</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
+    valid [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Valid JSON?</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">AIResponseSchema (+ memoryNote)</FONT></TD></TR></TABLE>>, shape=diamond, style=filled, width=3.0, height=1.1, fillcolor="#ffffff", color="#1f2f46"];
     broadcast [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Broadcast chat</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EVENT_HUB binding</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
     none [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>ActionResult error</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">unauthorized · rate-limited · invalid-input · unavailable</FONT></TD></TR></TABLE>>, color="#c53030", fillcolor="#fdeaea:#ffffff"];
     guards -> prompt [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">yes</FONT></TD></TR></TABLE>>];

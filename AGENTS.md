@@ -75,8 +75,8 @@ Read before substantial work:
 - Secrets go in `.dev.vars` locally (copy from
   [`.dev.vars.example`](.dev.vars.example)); non-secret world config is in
   [`wrangler.jsonc`](wrangler.jsonc) `vars`; client build-time vars
-  (`VITE_WORLD_WRITE_TOKEN`, `VITE_TTS_ENABLED`) go in `.env`/`.env.local` and
-  are inlined by Vite. The AI loop needs
+  (`VITE_WORLD_WRITE_TOKEN`, `VITE_AI_AGENTS_CONFIG`, `VITE_TTS_ENABLED`) go in
+  `.env`/`.env.local` and are inlined by Vite. The AI loop needs
   `GOOGLE_AI_API_KEY`; live speech needs `GOOGLE_APP_CREDS_JSON`. With no keys
   the world still renders and you can move around, but agents won't think or
   speak.

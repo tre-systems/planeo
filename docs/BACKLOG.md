@@ -39,6 +39,3 @@ infrastructure:
 - **Persistent profiles.** Identities are ephemeral `nanoid` ids today.
 - **SSE → WebSocket + DO hibernation.** A bidirectional transport with hibernation
   would cut idle cost and simplify egress; evaluate when traffic warrants it.
-- **Bundle splitting.** The main Three.js/Rapier chunk exceeds Vite's default
-  500 kB warning threshold; split heavy 3D dependencies when optimizing cold
-  load.

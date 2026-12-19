@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 // Workers-safe shared config helpers. Pure — no `process.env` reads at import
-// time — so both the Next.js side and the EventHub Durable Object can use them
+// time — so both the Vite client and the EventHub Durable Object can use them
 // (the DO is bundled by Wrangler and must not import process.env-at-load
 // modules; see eventHub.ts).
 

@@ -14,6 +14,9 @@
   "preview_urls": false,
   "observability": {
     "enabled": true,
+    "traces": {
+      "enabled": true,
+    },
   },
   "routes": [{ "pattern": "planeo.tre.systems", "custom_domain": true }],
   // Non-secret world config. Secrets (GOOGLE_AI_API_KEY, GOOGLE_APP_CREDS_JSON,
@@ -21,7 +24,7 @@
   // `wrangler secret put` (or .dev.vars locally). WORLD_WRITE_TOKEN empty =
   // anyone may post events; set = posts require the bearer token and everyone
   // else is a read-only spectator. GOOGLE_TEXT_MODEL / GOOGLE_VISION_MODEL
-  // override the model defaults in src/lib/googleAI.ts. RATE_LIMIT_TTS_HOURLY
+  // override the model defaults in src/server/googleAI.ts. RATE_LIMIT_TTS_HOURLY
   // caps global TTS synthesis calls per rolling hour.
   "vars": {
     "NUMBER_OF_BOXES": "5",

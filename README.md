@@ -14,14 +14,13 @@ Planeo is designed to be self-hosted: run it locally or deploy your own instance
 
 ## Core Features
 
-- **3D Environment:** Interactive 3D space built with React Three Fiber.
-- **Real-time Multi-user Interaction:** See other users' movements (represented as eyeballs) in real-time using Server-Sent Events (SSE).
-- **AI Agents with Vision, Actions & Speech:** AI agents (configurable, default to "Orion" and "Nova") perceive their surroundings, generate chat messages, and perform actions (like moving or turning). Their visual perspective updates at ~10 FPS and a Gemini decision is made roughly every 5 seconds. Models default to `gemini-3.1-flash-lite` and are overridable via `GOOGLE_TEXT_MODEL` / `GOOGLE_VISION_MODEL`.
-- **Chat Functionality:** View messages from AI agents in a shared chat window.
-- **Text-to-Speech (TTS):** AI chat messages are spoken aloud using Google Cloud TTS (Chirp3 voices), with a distinct voice assigned per speaker. Requires `GOOGLE_APP_CREDS_JSON`; disable by setting `VITE_TTS_ENABLED=false` at build time (or `TTS_ENABLED=false` on the Worker).
-- **Keyboard Navigation:** Control your camera movement and orientation using keyboard inputs.
-- **Physics-based World:** Interact with objects like falling cubes in an environment governed by physics.
-- **Randomized Cube Art:** Falling cubes display random artwork from a local collection on one face.
+- **3D Environment & Controls:** Interactive neon-grid 3D space built with React Three Fiber, bloom post-processing, keyboard controls (`WASD`/`QE`/arrows), and touch controls on mobile and coarse-pointer devices.
+- **Real-time Multi-user Sync:** Every visitor and AI agent shares one `EventHub` Durable Object over a versioned Server-Sent Events (SSE) protocol (`v: 1`), with single-host election, seamless dynamic-physics velocity handoff on host change, and authoritative agent-roster sync.
+- **AI Vision Agents with Rolling Memory:** Configurable agents (defaulting to **Orion** and **Nova**) render the scene from their own eyes at ~10 FPS on the elected host, send snapshots plus a rolling long-term memory summary to Gemini every ~5 s, and decide how to move, turn, and comment. Models default to `gemini-3.1-flash-lite` and are overridable via `GOOGLE_TEXT_MODEL` / `GOOGLE_VISION_MODEL`.
+- **Multi-agent Shared Chat:** Direct mentions route to specific agents in order, group prompts elicit staggered replies from multiple agents, and general messages rotate turns across the roster — all sharing each agent's rolling exploration memory.
+- **Text-to-Speech (TTS) Controls:** Incoming agent chat is spoken via Google Cloud TTS (Chirp3-HD voices, deterministically assigned per speaker) with per-message playback/status controls (`loading`, `playing`/Stop, autoplay `blocked`/Play, cached Replay, Retry) and a voice mute toggle. Requires `GOOGLE_APP_CREDS_JSON`; disable via `VITE_TTS_ENABLED=false` (build time) or `TTS_ENABLED=false` (Worker).
+- **Physics & Cube Art:** Rapier physics cubes display randomized Met Museum Open Access artwork on one face and react to collisions from moving visitors and agents.
+- **Installable PWA:** Workers-compatible Workbox service worker (`vite-plugin-pwa`) precaches the app shell, art textures, and Rapier WASM while keeping `/api/*` `NetworkOnly`.
 
 ## Simulation Start
 
@@ -76,7 +75,8 @@ Follow these instructions to set up and run Planeo on your local machine.
       - _Example: `[{"id":"custom-ai-1","displayName":"Custom AI Alpha"},{"id":"custom-ai-2","displayName":"Custom AI Beta"}]`_
       - _Used by: `src/domain/aiAgent.ts`, `src/server/eventHub.ts`._
     - `TOTAL_AGENTS` (Optional): The maximum number of AI agents given starting
-      positions. Defaults to 0.
+      positions. Configured to `2` in `wrangler.jsonc` (falls back to `0` when
+      unset).
       - _Used by: `src/server/eventHub.ts`._
     - `NUMBER_OF_BOXES` (Optional): The number of interactive cubes to spawn.
       Defaults to 5.
@@ -86,6 +86,10 @@ Follow these instructions to set up and run Planeo on your local machine.
     the browser bundle by Vite — set them in `.env` / `.env.local` (or the
     shell), not in `.dev.vars`:
 
+    - `VITE_AI_AGENTS_CONFIG` (Optional): JSON array matching `AI_AGENTS_CONFIG`
+      for pre-connect defaults before the `EventHub` DO pushes its authoritative
+      roster on the SSE `host` event.
+      - _Used by: `src/domain/aiAgent.ts`._
     - `VITE_TTS_ENABLED` (Optional): Set to `"false"` to build a client that
       never calls Text-to-Speech. Defaults to enabled.
       - _Used by: `src/components/ChatMessage.tsx`._
@@ -144,16 +148,14 @@ Production secrets (`GOOGLE_AI_API_KEY`, `GOOGLE_APP_CREDS_JSON`) are set with
 
 ## Key Technologies Used
 
-- React 19 + Vite (SPA served by a Cloudflare Worker)
+- React 19 + Vite 8 + `vite-plugin-pwa` (installable SPA served by a Cloudflare Worker)
 - Cloudflare Durable Objects (single `EventHub` instance for real-time state)
-- React Three Fiber (for 3D graphics)
-- Drei (helpers for React Three Fiber)
-- Rapier (physics engine via `react-three-rapier`)
-- Zustand (state management)
-- Google Generative AI (for AI agent logic)
-- Server-Sent Events (SSE for real-time communication)
-- TypeScript
-- Zod (schema validation)
+- React Three Fiber + Drei + Rapier physics (`@react-three/rapier`)
+- Zustand + Immer (state management)
+- Google Gemini (`@google/genai`) + Google Cloud TTS REST (Chirp3-HD voices via Web Crypto OAuth)
+- Server-Sent Events (versioned SSE wire protocol)
+- TypeScript + Zod 4 (shared runtime contracts)
+- Vitest + Playwright (unit tests + full Workers/DO end-to-end tests)
 
 ## Documentation
 

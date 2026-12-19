@@ -1,7 +1,7 @@
 // The one client-side door to POST /api/events. Endpoint, auth headers, and
-// beacon-vs-fetch policy live here and nowhere else. (The server actions'
+// beacon-vs-fetch policy live here and nowhere else. (The server routes'
 // writer is separate by design: it fetches the DO binding directly in
-// generateMessage.ts rather than going over public HTTP.)
+// src/server/ai.ts rather than going over public HTTP.)
 import { log } from "./log";
 import { worldWriteHeaders, worldWriteToken } from "./worldAuth";
 

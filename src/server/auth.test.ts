@@ -74,4 +74,32 @@ describe("authorizeAiRequest", () => {
     );
     expect(ttsRes).toEqual({ mode: "denied" });
   });
+
+  it("grants free-tier on AI routes when enabled, but never on TTS routes", async () => {
+    const aiRes = await authorizeAiRequest(
+      new Headers(),
+      { AI_REQUIRE_AUTH: "true", AI_PUBLIC_FREE_TIER: "true" },
+      { allowByok: true, allowPublicFreeTier: true },
+    );
+    expect(aiRes).toEqual({ mode: "free-tier" });
+
+    // Even with AI_PUBLIC_FREE_TIER="true", TTS must remain denied for public visitors.
+    const ttsRes = await authorizeAiRequest(
+      new Headers(),
+      { AI_REQUIRE_AUTH: "true", AI_PUBLIC_FREE_TIER: "true" },
+      { allowByok: false, allowPublicFreeTier: false },
+    );
+    expect(ttsRes).toEqual({ mode: "denied" });
+
+    // BYOK and owner credentials still take precedence over free-tier.
+    const byokOverFree = await authorizeAiRequest(
+      new Headers({ "X-Gemini-Api-Key": "AIzaSy-visitor" }),
+      { AI_REQUIRE_AUTH: "true", AI_PUBLIC_FREE_TIER: "true" },
+      { allowByok: true, allowPublicFreeTier: true },
+    );
+    expect(byokOverFree).toEqual({
+      mode: "byok",
+      byokApiKey: "AIzaSy-visitor",
+    });
+  });
 });

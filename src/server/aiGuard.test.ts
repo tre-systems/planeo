@@ -63,16 +63,27 @@ describe("agentDecisionTooSoon", () => {
     expect(agentDecisionTooSoon("a")).toBe(false);
     expect(agentDecisionTooSoon("a")).toBe(true); // too soon
     expect(agentDecisionTooSoon("b")).toBe(false); // other agent unaffected
-    vi.advanceTimersByTime(4001);
+    vi.advanceTimersByTime(7501);
     expect(agentDecisionTooSoon("a")).toBe(false);
   });
 
   it("does not record a refused call (the floor measures real calls)", async () => {
     const { agentDecisionTooSoon } = await loadGuard();
     agentDecisionTooSoon("a");
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(5000);
     expect(agentDecisionTooSoon("a")).toBe(true); // refused, not recorded
-    vi.advanceTimersByTime(1001); // 4001ms since the recorded call
+    vi.advanceTimersByTime(2501); // 7501ms since the recorded call
     expect(agentDecisionTooSoon("a")).toBe(false);
+  });
+
+  it("defaults budget caps safely inside the 10,000 free Neurons/day tier", async () => {
+    const { readBudgetLimits } = await loadGuard();
+    expect(readBudgetLimits()).toMatchObject({
+      aiHourlyLimit: 80,
+      aiDailyLimit: 400,
+      aiNeuronsDailyLimit: 7500,
+      ttsHourlyLimit: 60,
+      ttsDailyLimit: 200,
+    });
   });
 });

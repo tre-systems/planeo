@@ -90,7 +90,7 @@ digraph PlaneoSystemOverview {
         color="#b8e5c8", fillcolor="#f4fbf6", style="rounded,filled", penwidth=1.8, margin=18
       ];
       pages [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Static assets (dist/)</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">Vite SPA · PWA sw.js · SPA fallback</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
-      actions [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Routes: /api/ai/* · /api/tts</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">src/server: ai · tts · guards<BR/>token · budget · cadence</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
+      actions [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Routes: /api/ai/* · /api/tts</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">src/server: workersAI · ai · tts · auth<BR/>DO Neuron cap · 64 KB cap · cooldown</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
     }
 
     subgraph cluster_do {
@@ -114,14 +114,15 @@ digraph PlaneoSystemOverview {
     graph [
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#1f5fbf"><B>EXTERNAL APIS</B></FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#1f5fbf"><B>AI &amp; SPEECH BACKENDS</B></FONT></TD></TR>
         </TABLE>
       >,
       labelloc=t, labeljust=l,
       color="#b9d8ff", fillcolor="#f5faff", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    gemini [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Gemini</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">gemini-3.5-flash-lite (minimal thinking, BYOK or owner)</FONT></TD></TR></TABLE>>];
-    gtts [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Cloud TTS</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">REST · Chirp3-HD · Edge Cache + DO caps</FONT></TD></TR></TABLE>>];
+    workers_ai [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Cloudflare Workers AI (default)</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">@cf/google/gemma-4-26b-a4b-it · 7,500 Neurons/24h cap</FONT></TD></TR></TABLE>>];
+    gemini [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Gemini (BYOK / owner)</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">gemini-3.5-flash-lite · minimal thinking</FONT></TD></TR></TABLE>>];
+    gtts [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Cloud TTS (owner only)</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">REST · Chirp3-HD · Edge Cache + DO caps</FONT></TD></TR></TABLE>>];
   }
 
   transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">GET /api/events  (SSE)</FONT></TD></TR></TABLE>>, lhead=cluster_worker];
@@ -129,7 +130,8 @@ digraph PlaneoSystemOverview {
   entry -> do_state [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">/api/events → stub</FONT></TD></TR></TABLE>>, lhead=cluster_do];
   entry -> pages [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">all other requests</FONT></TD></TR></TABLE>>, lhead=cluster_next];
   scene -> actions [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">POST /api/ai/* · /api/tts (aiClient)</FONT></TD></TR></TABLE>>, ltail=cluster_browser, lhead=cluster_next, style=dashed, color="#6b7280", fontcolor="#6b7280"];
-  actions -> gemini [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">generate</FONT></TD></TR></TABLE>>, ltail=cluster_next, lhead=cluster_external];
+  actions -> workers_ai [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">env.AI.run (free tier)</FONT></TD></TR></TABLE>>, ltail=cluster_next, lhead=cluster_external];
+  actions -> gemini [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">BYOK / owner</FONT></TD></TR></TABLE>>, ltail=cluster_next];
   actions -> do_state [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">broadcast chat (EVENT_HUB binding)</FONT></TD></TR></TABLE>>, ltail=cluster_next, lhead=cluster_do];
   actions -> gtts [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">synthesize speech</FONT></TD></TR></TABLE>>, ltail=cluster_next];
 }

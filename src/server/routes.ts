@@ -6,10 +6,17 @@ import { z } from "zod";
 import { AgentSelfStateSchema } from "../domain/aiAction";
 import { MessageSchema } from "../domain/message";
 
-import { generateAiActionAndChat, generateAiChatMessage } from "./ai";
+import {
+  MAX_IMAGE_DATA_URL_BYTES,
+  generateAiActionAndChat,
+  generateAiChatMessage,
+  resolveAiProvider,
+} from "./ai";
 import { getDurableBudgetStatus, readBudgetLimits } from "./aiGuard";
 import { authorizeAiRequest, matchesOwnerToken } from "./auth";
+import { getActiveVisionModelName } from "./googleAI";
 import { synthesizeSpeech } from "./tts";
+import { getActiveWorkersAiModelName } from "./workersAI";
 
 import type { ActionResult } from "../domain/actionResult";
 
@@ -25,7 +32,7 @@ const readJson = async (request: Request): Promise<unknown | undefined> => {
 
 const DecisionBodySchema = z.object({
   agentId: z.string().min(1),
-  imageDataUrl: z.string(),
+  imageDataUrl: z.string().max(MAX_IMAGE_DATA_URL_BYTES),
   chatHistory: z.array(MessageSchema).max(20),
   selfState: AgentSelfStateSchema,
 });
@@ -51,28 +58,52 @@ export const handleAiStatus = async (
 ): Promise<Response> => {
   const auth = await authorizeAiRequest(request.headers, env, {
     allowByok: true,
+    allowPublicFreeTier: true,
   });
   const limits = readBudgetLimits(env);
   const usage = await getDurableBudgetStatus(env);
-  const serverAiConfigured = Boolean(process.env["GOOGLE_AI_API_KEY"]);
+  const envRecord = env as Partial<Env> & Record<string, unknown>;
+  const provider = resolveAiProvider(envRecord, auth);
+  const serverAiConfigured = provider !== null && auth.mode !== "byok";
+  const activeProvider =
+    auth.mode === "byok"
+      ? "byok-gemini"
+      : provider === "workers-ai"
+        ? "workers-ai"
+        : provider === "gemini"
+          ? "gemini"
+          : "none";
+  const activeModel =
+    activeProvider === "workers-ai"
+      ? getActiveWorkersAiModelName(envRecord)
+      : activeProvider === "byok-gemini" || activeProvider === "gemini"
+        ? getActiveVisionModelName()
+        : "";
   const serverTtsConfigured =
     process.env["TTS_ENABLED"] !== "false" &&
     Boolean(process.env["GOOGLE_APP_CREDS_JSON"]);
+  const publicFreeTier = String(env.AI_PUBLIC_FREE_TIER ?? "") === "true";
   const requiresAuth =
-    String(env.AI_REQUIRE_AUTH) !== "false" ||
-    Boolean(env.AI_ACCESS_TOKEN || env.WORLD_WRITE_TOKEN);
+    !publicFreeTier &&
+    (String(env.AI_REQUIRE_AUTH ?? "") !== "false" ||
+      Boolean(env.AI_ACCESS_TOKEN || env.WORLD_WRITE_TOKEN));
 
   return Response.json(
     {
       authMode: auth.mode,
       requiresAuth,
+      publicFreeTier,
       serverAiConfigured,
       serverTtsConfigured,
+      activeProvider,
+      activeModel,
       budget: {
         aiHourly: usage.aiHourly,
         aiHourlyLimit: limits.aiHourlyLimit,
         aiDaily: usage.aiDaily,
         aiDailyLimit: limits.aiDailyLimit,
+        aiNeuronsDaily: usage.aiNeuronsDaily,
+        aiNeuronsDailyLimit: limits.aiNeuronsDailyLimit,
         ttsHourly: usage.ttsHourly,
         ttsHourlyLimit: limits.ttsHourlyLimit,
         ttsDaily: usage.ttsDaily,
@@ -108,6 +139,7 @@ export const handleAiDecision = async (
   if (!body.success) return Response.json(INVALID, { status: 400 });
   const auth = await authorizeAiRequest(request.headers, env, {
     allowByok: true,
+    allowPublicFreeTier: true,
   });
   const result = await generateAiActionAndChat(
     env,
@@ -128,6 +160,7 @@ export const handleAiChat = async (
   if (!body.success) return Response.json(INVALID, { status: 400 });
   const auth = await authorizeAiRequest(request.headers, env, {
     allowByok: true,
+    allowPublicFreeTier: true,
   });
   const result = await generateAiChatMessage(
     env,
@@ -146,9 +179,11 @@ export const handleTts = async (
 ): Promise<Response> => {
   const body = TtsBodySchema.safeParse(await readJson(request));
   if (!body.success) return Response.json(INVALID, { status: 400 });
-  // TTS calls server-billed Google Cloud — never allow anonymous or BYOK Gemini keys.
+  // TTS calls server-billed Google Cloud — never allow public free-tier,
+  // anonymous, or BYOK Gemini keys.
   const auth = await authorizeAiRequest(request.headers, env, {
     allowByok: false,
+    allowPublicFreeTier: false,
   });
   const result = await synthesizeSpeech(env, ctx, body.data, auth);
   return Response.json(result);

@@ -2,22 +2,29 @@
 # Copy to .dev.vars and fill in. Never commit .dev.vars.
 # In production these are set with `wrangler secret put <NAME>`.
 #
+# By default Planeo runs on Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it)
+# via the `AI` binding — no external API keys are required for the public
+# free-tier agents. All secrets below are optional.
+#
 # Client build-time variables are separate: anything prefixed VITE_
 # (VITE_WORLD_WRITE_TOKEN, VITE_AI_AGENTS_CONFIG, VITE_TTS_ENABLED) is inlined
 # into the browser bundle by Vite — set those in .env / .env.local (or the
 # shell), not here. Never put paid owner tokens in VITE_* for public builds;
-# enter AI_ACCESS_TOKEN at runtime in the Unlock AI modal instead.
+# enter AI_ACCESS_TOKEN at runtime in the AI Agents & Voice modal instead.
 
-# Gemini text + vision (required for server-hosted AI agents).
-GOOGLE_AI_API_KEY=
+# Optional Gemini API key (only used by owner/open sessions when AI_PROVIDER=gemini
+# or Workers AI is disabled — never accessible to public free-tier visitors).
+# GOOGLE_AI_API_KEY=
 
-# Google Cloud service-account JSON (single line) for Cloud TTS. Optional.
-GOOGLE_APP_CREDS_JSON=
+# Optional Google Cloud service-account JSON (single line) for owner-only
+# Chirp3-HD Cloud TTS. Public/BYOK visitors use free browser speechSynthesis.
+# GOOGLE_APP_CREDS_JSON=
 
-# Optional passcode to unlock server-hosted /api/ai/* and /api/tts while
-# keeping the 3D world open for public visitors (fail-closed by default via
-# AI_REQUIRE_AUTH="true" in wrangler.jsonc).
+# Optional passcode to unlock owner features (server Gemini / Chirp3-HD TTS).
 # AI_ACCESS_TOKEN=
+
+# Public free-tier Workers AI toggle ("false" makes /api/ai/* fail closed).
+# AI_PUBLIC_FREE_TIER=true
 
 # For private local dev with no passcode, set AI_REQUIRE_AUTH=false here.
 # AI_REQUIRE_AUTH=false
@@ -27,18 +34,22 @@ GOOGLE_APP_CREDS_JSON=
 # CF_ACCESS_AUD=
 
 # Optional full write gate: with WORLD_WRITE_TOKEN set, only bearers may POST
-# events or invoke billable routes; everyone else is a read-only spectator.
+# events or invoke owner routes; everyone else is a read-only spectator.
 # WORLD_WRITE_TOKEN=
 
 # Optional server-side TTS kill switch: "false" makes /api/tts refuse.
 # TTS_ENABLED=false
 
-# Optional Gemini model overrides (defaults: gemini-3.5-flash-lite).
-# GOOGLE_TEXT_MODEL=
-# GOOGLE_VISION_MODEL=
+# Optional provider / model overrides.
+# AI_PROVIDER=workers-ai
+# WORKERS_AI_MODEL=@cf/google/gemma-4-26b-a4b-it
+# GOOGLE_TEXT_MODEL=gemini-3.5-flash-lite
+# GOOGLE_VISION_MODEL=gemini-3.5-flash-lite
 
-# Durable Object SQLite rolling hourly and 24-hour hard caps.
-# RATE_LIMIT_AI_HOURLY=120
+# Durable Object SQLite rolling hourly/24h hard caps (7,500 Neurons stays safely
+# inside Cloudflare's 10,000 free Neurons/day allowance).
+# RATE_LIMIT_AI_HOURLY=80
 # RATE_LIMIT_AI_DAILY=400
+# RATE_LIMIT_AI_NEURONS_DAILY=7500
 # RATE_LIMIT_TTS_HOURLY=60
 # RATE_LIMIT_TTS_DAILY=200

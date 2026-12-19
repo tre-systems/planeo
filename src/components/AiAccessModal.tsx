@@ -2,7 +2,10 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { fetchAiStatus, verifyOwnerPasscode } from "@/lib/aiClient";
-import { useAiControlStore } from "@/stores/aiControlStore";
+import {
+  isServerBudgetExhausted,
+  useAiControlStore,
+} from "@/stores/aiControlStore";
 
 export const AiAccessModal = () => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -14,6 +17,8 @@ export const AiAccessModal = () => {
     isModalOpen,
     authMode,
     serverAiConfigured,
+    activeProvider,
+    activeModel,
     budget,
     ownerToken,
     byokApiKey,
@@ -26,6 +31,8 @@ export const AiAccessModal = () => {
       isModalOpen: s.isModalOpen,
       authMode: s.authMode,
       serverAiConfigured: s.serverAiConfigured,
+      activeProvider: s.activeProvider,
+      activeModel: s.activeModel,
       budget: s.budget,
       ownerToken: s.ownerToken,
       byokApiKey: s.byokApiKey,
@@ -84,12 +91,12 @@ export const AiAccessModal = () => {
     }
     setOwnerToken(trimmed);
     setPasscodeDraft("");
-    await fetchAiStatus();
+    const updated = await fetchAiStatus();
     setPasscodeFeedback({
       kind: "ok",
-      text: serverAiConfigured
+      text: updated?.serverAiConfigured
         ? "Owner access unlocked for this browser tab."
-        : "Unlocked, but GOOGLE_AI_API_KEY is not configured on this server.",
+        : "Unlocked, but no server AI provider is active in this environment.",
     });
   };
 
@@ -113,18 +120,29 @@ export const AiAccessModal = () => {
     await fetchAiStatus();
   };
 
+  const budgetExhausted =
+    authMode !== "byok" && isServerBudgetExhausted(budget);
+
   const statusLabel =
     authMode === "byok"
       ? "Active · Your Gemini Key (BYOK)"
-      : authMode === "owner"
-        ? serverAiConfigured
-          ? "Active · Owner Unlocked"
-          : "Unlocked · Server AI Key Unset"
-        : authMode === "open"
+      : budgetExhausted
+        ? "Paused · Daily Free-Tier Cap Reached"
+        : authMode === "free-tier"
           ? serverAiConfigured
-            ? "Active · Open Local Mode"
-            : "Open Local · No Server AI Key"
-          : "Sleeping · Public Sandbox ($0 AI spend)";
+            ? "Active · Free Tier (Workers AI Gemma 4)"
+            : "Sleeping · Workers AI Unavailable Locally"
+          : authMode === "owner"
+            ? serverAiConfigured
+              ? activeProvider === "gemini"
+                ? "Active · Owner Unlocked (Gemini)"
+                : "Active · Owner Unlocked (Workers AI)"
+              : "Unlocked · No Server AI Provider Active"
+            : authMode === "open"
+              ? serverAiConfigured
+                ? "Active · Open Local Mode"
+                : "Open Local · No Server AI Provider"
+              : "Sleeping · Public Sandbox ($0 AI spend)";
 
   return (
     <dialog
@@ -158,31 +176,39 @@ export const AiAccessModal = () => {
         </header>
 
         <p className="ai-dialog-copy">
-          Continuous vision models are billable, so Orion &amp; Nova stay asleep
-          for public sandbox visitors while the 3D world, physics, and live SSE
-          sync remain free to explore. Agents also auto-pause after 5 minutes of
-          inactivity.
+          Public sessions run on Cloudflare Workers AI{" "}
+          <code>@cf/google/gemma-4-26b-a4b-it</code> inside a strict Durable
+          Object ceiling (capped well below the 10,000 free Neurons/day tier),
+          with 3-minute idle pause, hidden-tab pause, and free browser speech.
+          Paid Google Cloud voice remains locked.
         </p>
 
         <div className="ai-status-box">
           <span className="ai-status-label">{statusLabel}</span>
+          {activeModel && (
+            <p className="ai-budget-line">
+              Model · <code>{activeModel}</code>
+            </p>
+          )}
           {budget && (
             <p className="ai-budget-line">
-              Server budget · AI {budget.aiHourly}/{budget.aiHourlyLimit} hr ·{" "}
-              {budget.aiDaily}/{budget.aiDailyLimit} day · TTS{" "}
-              {budget.ttsHourly}/{budget.ttsHourlyLimit} hr
+              Free-tier budget · {budget.aiHourly}/{budget.aiHourlyLimit} hr ·{" "}
+              {budget.aiDaily}/{budget.aiDailyLimit} day ·{" "}
+              {budget.aiNeuronsDaily.toLocaleString()}/
+              {budget.aiNeuronsDailyLimit.toLocaleString()} Neurons
             </p>
           )}
         </div>
 
         <form className="ai-form-section" onSubmit={handleByokSubmit}>
           <label htmlFor={byokInputId} className="ai-field-label">
-            Bring Your Own Gemini API Key (recommended for visitors)
+            Bring Your Own Gemini API Key (optional upgrade / cap overflow)
           </label>
           <p className="ai-field-hint">
-            Uses <code>gemini-3.5-flash-lite</code> with minimal thinking. Kept
-            only in this tab&apos;s <code>sessionStorage</code> and forwarded
-            per request — never stored or logged server-side.{" "}
+            Switches this tab to <code>gemini-3.5-flash-lite</code> with minimal
+            thinking and bypasses the shared free-tier cap. Kept only in{" "}
+            <code>sessionStorage</code> and forwarded per request — never stored
+            or logged server-side.{" "}
             <a
               href="https://aistudio.google.com/apikey"
               target="_blank"

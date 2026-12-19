@@ -22,11 +22,18 @@
   // Non-secret world config. Secrets (GOOGLE_AI_API_KEY, GOOGLE_APP_CREDS_JSON,
   // AI_ACCESS_TOKEN, and WORLD_WRITE_TOKEN when write-gating a public
   // deployment) are set with `wrangler secret put` (or .dev.vars locally).
-  // AI_REQUIRE_AUTH="true" keeps billable /api/ai/* and /api/tts fail-closed
-  // for public visitors unless unlocked via AI_ACCESS_TOKEN, WORLD_WRITE_TOKEN,
-  // Cloudflare Access, or a visitor's own BYOK Gemini key (X-Gemini-Api-Key).
-  // GOOGLE_TEXT_MODEL / GOOGLE_VISION_MODEL override the model defaults in
-  // src/server/googleAI.ts.
+  //
+  // Cost-safety model:
+  // - AI_PUBLIC_FREE_TIER="true" lets public visitors drive Orion & Nova via
+  //   Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it), strictly bounded
+  //   by the EventHub DO's SQLite ledger: 80 calls/hr, 400 calls/24h, and
+  //   7,500 Neurons/24h (2,500 Neurons below Cloudflare's 10,000 free
+  //   Neurons/day allowance).
+  // - AI_REQUIRE_AUTH="true" keeps paid Google Cloud /api/tts and server-billed
+  //   Gemini fail-closed unless unlocked via AI_ACCESS_TOKEN, WORLD_WRITE_TOKEN,
+  //   Cloudflare Access, or a visitor's own BYOK Gemini key (X-Gemini-Api-Key).
+  // - WORKERS_AI_MODEL / GOOGLE_TEXT_MODEL / GOOGLE_VISION_MODEL override the
+  //   model defaults without code changes.
   "vars": {
     "NUMBER_OF_BOXES": "5",
     "TOTAL_AGENTS": "2",
@@ -34,10 +41,16 @@
     "WORLD_WRITE_TOKEN": "",
     "AI_ACCESS_TOKEN": "",
     "AI_REQUIRE_AUTH": "true",
+    "AI_PUBLIC_FREE_TIER": "true",
     "RATE_LIMIT_TTS_HOURLY": "60",
     "RATE_LIMIT_TTS_DAILY": "200",
-    "RATE_LIMIT_AI_HOURLY": "120",
+    "RATE_LIMIT_AI_HOURLY": "80",
     "RATE_LIMIT_AI_DAILY": "400",
+    "RATE_LIMIT_AI_NEURONS_DAILY": "7500",
+  },
+  "ai": {
+    "binding": "AI",
+    "remote": true,
   },
   "durable_objects": {
     "bindings": [{ "name": "EVENT_HUB", "class_name": "EventHub" }],

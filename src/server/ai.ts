@@ -1,5 +1,13 @@
-// The billable Gemini calls behind the Worker's /api/ai/* routes. Server-only:
-// bundled into the Worker by Wrangler, never by Vite.
+// AI inference behind the Worker's /api/ai/* routes. Server-only: bundled into
+// the Worker by Wrangler, never by Vite (relative imports only).
+//
+// Provider routing & cost-safety invariants:
+// - Public visitors ("free-tier") run ONLY on Cloudflare Workers AI
+//   (@cf/google/gemma-4-26b-a4b-it) and NEVER touch paid GOOGLE_AI_API_KEY.
+// - Every server-billed call reserves pessimistic Neurons + checks hourly/daily
+//   call limits + global per-agent cooldown in the single EventHub DO SQLite
+//   ledger BEFORE calling the model, then reconciles actual `usage.neurons`.
+// - Visitor BYOK ("byok") calls Gemini 3.5 Flash-Lite on the visitor's own key.
 import { ThinkingLevel, type GenerateContentConfig } from "@google/genai";
 import { z } from "zod";
 
@@ -9,7 +17,6 @@ import {
   type ActionResult,
 } from "../domain/actionResult";
 import {
-  AIResponseSchema,
   AgentSelfStateSchema,
   type AgentSelfState,
   type ParsedAIResponse,
@@ -25,19 +32,76 @@ import {
   aiResponseGeminiSchema,
   buildSituation,
 } from "./aiDecisionPrompt";
-import { agentDecisionTooSoon, consumeDurableBudget } from "./aiGuard";
 import {
-  getGoogleAIClient,
-  getActiveVisionModelName,
+  agentDecisionTooSoon,
+  consumeDurableBudget,
+  reconcileDurableNeurons,
+} from "./aiGuard";
+import {
   generateTextCompletion,
+  getActiveVisionModelName,
+  getGoogleAIClient,
 } from "./googleAI";
+import {
+  ESTIMATED_CHAT_NEURONS,
+  ESTIMATED_VISION_NEURONS,
+  isWorkersAiAvailable,
+  parseAndNormalizeDecisionJson,
+  runWorkersAiChat,
+  runWorkersAiDecision,
+} from "./workersAI";
 
 import type { AiAuthResolution } from "./auth";
 
-// Length-capped: these routes are public endpoints, so an unbounded history
-// array must not be able to inflate the prompt.
+// Hard input caps at the Worker boundary so oversized payloads cannot inflate
+// vision or text token spend on public routes. A genuine 320x200 JPEG is ~6-25 KB.
+export const MAX_IMAGE_DATA_URL_BYTES = 65_536;
+const MAX_CHAT_HISTORY_IN_PROMPT = 12;
+const MAX_CHAT_MSG_PROMPT_CHARS = 240;
+
+const GLOBAL_DECISION_COOLDOWN_MS = 7_500;
+const GLOBAL_CHAT_COOLDOWN_MS = 3_000;
+
 const ChatHistorySchema = z.array(MessageSchema).max(20);
-const ImageDataUrlSchema = z.string().startsWith("data:image/jpeg;base64,");
+const ImageDataUrlSchema = z
+  .string()
+  .max(MAX_IMAGE_DATA_URL_BYTES)
+  .startsWith("data:image/jpeg;base64,");
+
+export type ResolvedAiProvider = "workers-ai" | "gemini";
+
+export const resolveAiProvider = (
+  env: Partial<Env> & Record<string, unknown>,
+  auth: AiAuthResolution,
+): ResolvedAiProvider | null => {
+  if (auth.mode === "denied") return null;
+  if (auth.mode === "byok") return "gemini";
+
+  const workersAiOk = isWorkersAiAvailable(env);
+  // Public free-tier callers are strictly isolated to Cloudflare Workers AI —
+  // never allow them to fall back onto a server-billed GOOGLE_AI_API_KEY.
+  if (auth.mode === "free-tier") {
+    return workersAiOk ? "workers-ai" : null;
+  }
+
+  const hasServerGeminiKey = Boolean(process.env["GOOGLE_AI_API_KEY"]);
+  const explicitProvider = String(
+    env["AI_PROVIDER"] ?? process.env["AI_PROVIDER"] ?? "",
+  ).toLowerCase();
+
+  if (explicitProvider === "gemini" && hasServerGeminiKey) {
+    return "gemini";
+  }
+  if (workersAiOk) return "workers-ai";
+  if (hasServerGeminiKey) return "gemini";
+  return null;
+};
+
+const clampHistoryForPrompt = (messages: Message[]): Message[] =>
+  messages.slice(-MAX_CHAT_HISTORY_IN_PROMPT).map((msg) => ({
+    ...msg,
+    text: msg.text.slice(0, MAX_CHAT_MSG_PROMPT_CHARS),
+  }));
 
 // Broadcast a chat message through the EventHub Durable Object (the single
 // real-time authority). Best-effort: failures are logged, not thrown, so a
@@ -88,14 +152,32 @@ export const generateAiChatMessage = async (
     return actionError("unauthorized");
   }
 
+  const provider = resolveAiProvider(
+    env as Partial<Env> & Record<string, unknown>,
+    auth,
+  );
+  if (!provider) {
+    log.warn("ai.chat", "No AI provider available for auth mode", {
+      authMode: auth.mode,
+    });
+    return actionError("unavailable");
+  }
+
   // Server-billed calls count against the Durable Object's exact hourly/daily
-  // caps; BYOK calls spend only on the visitor's own Gemini key.
+  // call caps, Neuron cap, and global per-agent cooldown; BYOK spends only on
+  // the visitor's own Gemini key.
+  let budgetEntryId: number | undefined;
   if (auth.mode !== "byok") {
-    const allowed = await consumeDurableBudget(env, "ai");
-    if (!allowed) {
+    const budget = await consumeDurableBudget(env, "ai", {
+      estimatedNeurons: provider === "workers-ai" ? ESTIMATED_CHAT_NEURONS : 0,
+      cooldownKey: `chat:${aiUserId}`,
+      cooldownMs: GLOBAL_CHAT_COOLDOWN_MS,
+    });
+    if (!budget.allowed) {
       log.warn("ai.chat", "Refusing AI chat call", { reason: "rate-limited" });
       return actionError("rate-limited");
     }
+    budgetEntryId = budget.entryId;
   }
 
   const agentName = senderDisplayName({ userId: aiUserId });
@@ -107,33 +189,41 @@ export const generateAiChatMessage = async (
   const systemInstruction = `You are ${agentName}, an AI entity sharing a surreal 3D world of glowing grid floors and giant art cubes with humans and other AI entities. Respond as ${agentName} only — never prefix your message with a speaker name or speak for another entity. Keep your reply concise (one or two natural sentences).${boundedMemory ? `\nYour memory from exploring the world: ${boundedMemory}` : ""}`;
 
   const prompt =
-    validated.data
+    clampHistoryForPrompt(validated.data)
       .map((msg) => `${senderDisplayName(msg)}: ${msg.text}`)
       .join("\n") + `\n${agentName}:`;
 
   try {
-    const aiResponseText = await generateTextCompletion(
-      prompt,
-      { systemInstruction },
-      auth.byokApiKey,
-    );
+    let aiResponseText: string | undefined;
+    if (provider === "workers-ai") {
+      const result = await runWorkersAiChat(env, systemInstruction, prompt);
+      await reconcileDurableNeurons(env, budgetEntryId, result.neurons);
+      aiResponseText = result.text;
+    } else {
+      aiResponseText = await generateTextCompletion(
+        prompt,
+        { systemInstruction },
+        auth.byokApiKey,
+      );
+    }
 
     if (aiResponseText && aiResponseText.trim()) {
       const aiMessage: Message = {
         id: crypto.randomUUID(),
         userId: aiUserId,
         name: agentName,
-        text: aiResponseText.trim(),
+        text: aiResponseText.trim().slice(0, 400),
         timestamp: Date.now(),
       };
       await postChatMessageToEvents(env, aiMessage);
       return actionOk(aiMessage);
     }
-    log.info("ai.chat", "No response", { agent: agentName });
+    log.info("ai.chat", "No response", { agent: agentName, provider });
     return actionError("unavailable");
   } catch (error) {
     log.error("ai.chat", "Error generating message", {
       agent: agentName,
+      provider,
       error: error instanceof Error ? error.stack : String(error),
     });
     return actionError("unavailable");
@@ -148,8 +238,8 @@ export const generateAiActionAndChat = async (
   selfState: AgentSelfState,
   auth: AiAuthResolution,
 ): Promise<ActionResult<ParsedAIResponse>> => {
-  // Validate before the guards so an invalid request can't burn a budget
-  // slot or the agent's cadence window.
+  // Validate before the guards so an invalid or oversized request can't burn a
+  // budget slot or the agent's cadence window.
   const validatedHistory = ChatHistorySchema.safeParse(chatHistory);
   const validatedSelf = AgentSelfStateSchema.safeParse(selfState);
   const base64ImageData = imageDataUrl.split(",")[1];
@@ -171,6 +261,17 @@ export const generateAiActionAndChat = async (
     return actionError("unauthorized");
   }
 
+  const provider = resolveAiProvider(
+    env as Partial<Env> & Record<string, unknown>,
+    auth,
+  );
+  if (!provider) {
+    log.warn("ai.action", "No AI provider available for auth mode", {
+      authMode: auth.mode,
+    });
+    return actionError("unavailable");
+  }
+
   if (agentDecisionTooSoon(aiAgentId)) {
     log.warn("ai.action", "Refusing AI decision call: too soon", {
       agent: aiAgentId,
@@ -178,14 +279,21 @@ export const generateAiActionAndChat = async (
     return actionError("rate-limited");
   }
 
+  let budgetEntryId: number | undefined;
   if (auth.mode !== "byok") {
-    const allowed = await consumeDurableBudget(env, "ai");
-    if (!allowed) {
+    const budget = await consumeDurableBudget(env, "ai", {
+      estimatedNeurons:
+        provider === "workers-ai" ? ESTIMATED_VISION_NEURONS : 0,
+      cooldownKey: `decision:${aiAgentId}`,
+      cooldownMs: GLOBAL_DECISION_COOLDOWN_MS,
+    });
+    if (!budget.allowed) {
       log.warn("ai.action", "Refusing AI decision call", {
         reason: "rate-limited",
       });
       return actionError("rate-limited");
     }
+    budgetEntryId = budget.entryId;
   }
 
   const agent = getAIAgentById(aiAgentId);
@@ -194,92 +302,99 @@ export const generateAiActionAndChat = async (
   const situation = buildSituation(
     agentDisplayName,
     validatedSelf.data,
-    validatedHistory.data,
+    clampHistoryForPrompt(validatedHistory.data),
   );
-
-  const contents = [
-    {
-      role: "user",
-      parts: [
-        { text: situation },
-        { inlineData: { mimeType: "image/jpeg", data: base64ImageData } },
-      ],
-    },
-  ];
-
-  // Minimal thinking keeps latency sub-second and stops hidden thinking tokens
-  // from inflating output token spend on the 5 s vision loop.
-  const config: GenerateContentConfig = {
-    systemInstruction: agentSystemInstruction,
-    temperature: 0.4,
-    topP: 0.7,
-    topK: 20,
-    candidateCount: 1,
-    maxOutputTokens: 320,
-    thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-    responseMimeType: "application/json",
-    responseSchema: aiResponseGeminiSchema,
-  };
-
-  const request = {
-    model: getActiveVisionModelName(),
-    contents,
-    config,
-  };
 
   log.debug("ai.action", "Requesting decision", {
     agent: agentDisplayName,
     authMode: auth.mode,
+    provider,
   });
 
   try {
-    const genAI = getGoogleAIClient(auth.byokApiKey);
-    const result = await retry(() => genAI.models.generateContent(request), {
-      attempts: 2,
-    });
-    const aiResponseText = result.text;
+    let aiResponseText: string | undefined;
+
+    if (provider === "workers-ai") {
+      const result = await runWorkersAiDecision(
+        env,
+        agentSystemInstruction,
+        situation,
+        imageDataUrl,
+      );
+      await reconcileDurableNeurons(env, budgetEntryId, result.neurons);
+      aiResponseText = result.text;
+    } else {
+      const contents = [
+        {
+          role: "user",
+          parts: [
+            { text: situation },
+            { inlineData: { mimeType: "image/jpeg", data: base64ImageData } },
+          ],
+        },
+      ];
+
+      // Minimal thinking keeps latency sub-second and stops hidden thinking
+      // tokens from inflating output token spend on Gemini 3.x models.
+      const config: GenerateContentConfig = {
+        systemInstruction: agentSystemInstruction,
+        temperature: 0.4,
+        topP: 0.7,
+        topK: 20,
+        candidateCount: 1,
+        maxOutputTokens: 320,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        responseMimeType: "application/json",
+        responseSchema: aiResponseGeminiSchema,
+      };
+
+      const genAI = getGoogleAIClient(auth.byokApiKey);
+      const result = await retry(
+        () =>
+          genAI.models.generateContent({
+            model: getActiveVisionModelName(),
+            contents,
+            config,
+          }),
+        { attempts: 2 },
+      );
+      aiResponseText = result.text;
+    }
 
     if (!aiResponseText || !aiResponseText.trim()) {
-      log.warn("ai.action", "Empty response", { agent: agentDisplayName });
-      return actionError("unavailable");
-    }
-
-    let parsedJson;
-    try {
-      parsedJson = JSON.parse(aiResponseText.trim());
-    } catch (jsonParseError) {
-      log.error("ai.action", "Failed to parse model JSON", {
+      log.warn("ai.action", "Empty response", {
         agent: agentDisplayName,
-        error: String(jsonParseError),
-        raw: aiResponseText,
+        provider,
       });
       return actionError("unavailable");
     }
 
-    const validatedResponse = AIResponseSchema.safeParse(parsedJson);
-    if (!validatedResponse.success) {
-      log.error("ai.action", "Model JSON failed validation", {
+    const validatedResponse = parseAndNormalizeDecisionJson(aiResponseText);
+    if (!validatedResponse) {
+      log.error("ai.action", "Model JSON failed parsing or validation", {
         agent: agentDisplayName,
-        details: validatedResponse.error.flatten(),
+        provider,
+        raw: aiResponseText.slice(0, 300),
       });
       return actionError("unavailable");
     }
 
-    if (validatedResponse.data.chatMessage) {
+    if (validatedResponse.chatMessage) {
       const aiChatMessage: Message = {
         id: crypto.randomUUID(),
         userId: aiAgentId,
         name: agentDisplayName,
-        text: validatedResponse.data.chatMessage,
+        text: validatedResponse.chatMessage,
         timestamp: Date.now(),
       };
       await postChatMessageToEvents(env, aiChatMessage);
     }
 
-    return actionOk(validatedResponse.data);
+    return actionOk(validatedResponse);
   } catch (error) {
     log.error("ai.action", "Error generating AI response", {
       agent: agentDisplayName,
+      provider,
       error: error instanceof Error ? error.stack : String(error),
     });
     return actionError("unavailable");

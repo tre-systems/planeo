@@ -1,6 +1,10 @@
 import { useShallow } from "zustand/react/shallow";
 
-import { isAiLoopAllowed, useAiControlStore } from "@/stores/aiControlStore";
+import {
+  isAiLoopAllowed,
+  isServerBudgetExhausted,
+  useAiControlStore,
+} from "@/stores/aiControlStore";
 import { useEventStore } from "@/stores/eventStore";
 
 export const WorldStatusBar = ({ myId }: { myId: string }) => {
@@ -10,6 +14,8 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
   const {
     authMode,
     serverAiConfigured,
+    activeProvider,
+    budget,
     isPaused,
     isIdlePaused,
     togglePaused,
@@ -18,6 +24,8 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
     useShallow((s) => ({
       authMode: s.authMode,
       serverAiConfigured: s.serverAiConfigured,
+      activeProvider: s.activeProvider,
+      budget: s.budget,
       isPaused: s.isPaused,
       isIdlePaused: s.isIdlePaused,
       togglePaused: s.togglePaused,
@@ -26,15 +34,29 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
   );
 
   const isHost = isConnected && hostId === myId;
+  const budgetExhausted =
+    authMode !== "byok" && isServerBudgetExhausted(budget);
   const canRunAi =
     authMode === "byok" ||
-    ((authMode === "owner" || authMode === "open") && serverAiConfigured);
+    ((authMode === "owner" ||
+      authMode === "open" ||
+      authMode === "free-tier") &&
+      serverAiConfigured &&
+      !budgetExhausted);
   const aiActive = isAiLoopAllowed({
     authMode,
     serverAiConfigured,
+    budget,
     isPaused,
     isIdlePaused,
   });
+
+  const activeLabel =
+    authMode === "byok"
+      ? "AI Live · BYOK"
+      : activeProvider === "workers-ai"
+        ? "AI Live · Gemma 4"
+        : "AI Live";
 
   return (
     <div className="status-bar" aria-label="World status and shortcuts">
@@ -63,9 +85,7 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
             />
             <span>
               {aiActive
-                ? authMode === "byok"
-                  ? "AI Active (BYOK)"
-                  : "AI Active"
+                ? activeLabel
                 : isIdlePaused
                   ? "AI Idle · Resume"
                   : "AI Paused · Resume"}
@@ -87,7 +107,9 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
           onClick={() => setModalOpen(true)}
         >
           <span className="status-dot" aria-hidden="true" />
-          <span>AI Sleeping · Unlock</span>
+          <span>
+            {budgetExhausted ? "Free Cap · Add Key" : "AI Sleeping · Unlock"}
+          </span>
         </button>
       )}
 

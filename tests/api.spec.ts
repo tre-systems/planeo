@@ -318,21 +318,25 @@ test.describe("PWA & Assets", () => {
 });
 
 test.describe("AI Cost Protection & Access Control", () => {
-  test("fails closed on billable AI and TTS endpoints by default", async ({
+  test("exposes free-tier Neuron budget caps, keeps TTS locked, and enforces payload caps", async ({
     request,
   }) => {
     const statusRes = await request.get("/api/ai/status");
     expect(statusRes.ok()).toBeTruthy();
     const status = await statusRes.json();
-    expect(status.authMode).toBe("denied");
-    expect(status.requiresAuth).toBe(true);
+    expect(status.authMode).toBe("free-tier");
+    expect(status.publicFreeTier).toBe(true);
+    // Remote Workers AI is disabled in local Playwright mode so CI stays offline.
+    expect(status.serverAiConfigured).toBe(false);
     expect(status.budget).toMatchObject({
-      aiHourlyLimit: 120,
+      aiHourlyLimit: 80,
       aiDailyLimit: 400,
+      aiNeuronsDailyLimit: 7500,
       ttsHourlyLimit: 60,
       ttsDailyLimit: 200,
     });
 
+    // Offline local mode refuses AI calls cleanly without burning external keys.
     const chatRes = await request.post("/api/ai/chat", {
       data: {
         agentId: "ai-agent-1",
@@ -346,8 +350,25 @@ test.describe("AI Cost Protection & Access Control", () => {
         ],
       },
     });
-    expect(await chatRes.json()).toEqual({ ok: false, reason: "unauthorized" });
+    expect(await chatRes.json()).toEqual({ ok: false, reason: "unavailable" });
 
+    // Oversized image payloads are rejected at the Worker boundary before DO/AI.
+    const bloatedImage = "data:image/jpeg;base64," + "A".repeat(70_000);
+    const oversizedRes = await request.post("/api/ai/decision", {
+      data: {
+        agentId: "ai-agent-1",
+        imageDataUrl: bloatedImage,
+        chatHistory: [],
+        selfState: { position: [0, 0], headingDeg: 0, lastActions: [] },
+      },
+    });
+    expect(oversizedRes.status()).toBe(400);
+    expect(await oversizedRes.json()).toEqual({
+      ok: false,
+      reason: "invalid-input",
+    });
+
+    // Paid Google Cloud TTS remains strictly unauthorized in public free-tier mode.
     const ttsRes = await request.post("/api/tts", {
       data: { text: "hello", userId: "ai-agent-1" },
     });
@@ -368,6 +389,7 @@ test.describe("AI Cost Protection & Access Control", () => {
     expect(statusRes.ok()).toBeTruthy();
     const status = await statusRes.json();
     expect(status.authMode).toBe("byok");
+    expect(status.activeProvider).toBe("byok-gemini");
 
     const ttsRes = await request.post("/api/tts", {
       headers: { "X-Gemini-Api-Key": "AIzaSy-byok-demo-key" },

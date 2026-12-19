@@ -5,20 +5,27 @@ import { create } from "zustand";
 
 import { worldWriteToken } from "@/lib/worldAuth";
 
-export type ClientAiAuthMode = "owner" | "byok" | "open" | "denied";
+export type ClientAiAuthMode =
+  "owner" | "byok" | "free-tier" | "open" | "denied";
+
+export type ActiveAiProvider = "workers-ai" | "gemini" | "byok-gemini" | "none";
 
 export interface AiBudgetTelemetry {
   aiHourly: number;
   aiHourlyLimit: number;
   aiDaily: number;
   aiDailyLimit: number;
+  aiNeuronsDaily: number;
+  aiNeuronsDailyLimit: number;
   ttsHourly: number;
   ttsHourlyLimit: number;
   ttsDaily: number;
   ttsDailyLimit: number;
 }
 
-export const IDLE_PAUSE_MS = 5 * 60 * 1000;
+// Auto-pause active AI loops after 3 minutes without human interaction so an
+// abandoned tab never drains the shared free-tier daily Neuron budget.
+export const IDLE_PAUSE_MS = 3 * 60 * 1000;
 
 const OWNER_TOKEN_KEY = "planeo.ownerToken";
 const BYOK_KEY_STORAGE = "planeo.byokApiKey";
@@ -45,8 +52,11 @@ const writeSession = (key: string, value: string): void => {
 export interface AiControlState {
   authMode: ClientAiAuthMode;
   requiresAuth: boolean;
+  publicFreeTier: boolean;
   serverAiConfigured: boolean;
   serverTtsConfigured: boolean;
+  activeProvider: ActiveAiProvider;
+  activeModel: string;
   statusLoaded: boolean;
   budget: AiBudgetTelemetry | null;
   ownerToken: string;
@@ -68,26 +78,50 @@ interface AiControlActions {
   applyStatus: (status: {
     authMode: ClientAiAuthMode;
     requiresAuth: boolean;
+    publicFreeTier?: boolean;
     serverAiConfigured: boolean;
     serverTtsConfigured: boolean;
+    activeProvider?: ActiveAiProvider;
+    activeModel?: string;
     budget: AiBudgetTelemetry;
   }) => void;
 }
 
-export const isAiLoopAllowed = (
-  state: Pick<
-    AiControlState,
-    "authMode" | "serverAiConfigured" | "isPaused" | "isIdlePaused"
-  >,
+export const isServerBudgetExhausted = (
+  budget: AiBudgetTelemetry | null,
 ): boolean => {
-  if (state.isPaused || state.isIdlePaused) return false;
-  if (state.authMode === "byok") return true;
-  if (state.authMode === "owner" || state.authMode === "open") {
-    return state.serverAiConfigured;
+  if (!budget) return false;
+  if (budget.aiHourly >= budget.aiHourlyLimit) return true;
+  if (budget.aiDaily >= budget.aiDailyLimit) return true;
+  if (
+    budget.aiNeuronsDailyLimit > 0 &&
+    budget.aiNeuronsDaily >= budget.aiNeuronsDailyLimit
+  ) {
+    return true;
   }
   return false;
 };
 
+export const isAiLoopAllowed = (
+  state: Pick<
+    AiControlState,
+    "authMode" | "serverAiConfigured" | "isPaused" | "isIdlePaused" | "budget"
+  >,
+): boolean => {
+  if (state.isPaused || state.isIdlePaused) return false;
+  if (state.authMode === "byok") return true;
+  if (
+    state.authMode === "owner" ||
+    state.authMode === "open" ||
+    state.authMode === "free-tier"
+  ) {
+    return state.serverAiConfigured && !isServerBudgetExhausted(state.budget);
+  }
+  return false;
+};
+
+// Public free-tier and BYOK visitors use free browser speechSynthesis; only
+// owner / local open sessions may call server-billed Google Cloud Chirp3-HD.
 export const canUseServerTts = (
   state: Pick<AiControlState, "authMode" | "serverTtsConfigured">,
 ): boolean =>
@@ -102,8 +136,11 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
   (set, get) => ({
     authMode: "denied",
     requiresAuth: true,
+    publicFreeTier: false,
     serverAiConfigured: false,
     serverTtsConfigured: false,
+    activeProvider: "none",
+    activeModel: "",
     statusLoaded: false,
     budget: null,
     ownerToken: readSession(OWNER_TOKEN_KEY),
@@ -167,8 +204,11 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
       set({
         authMode: status.authMode,
         requiresAuth: status.requiresAuth,
+        publicFreeTier: Boolean(status.publicFreeTier),
         serverAiConfigured: status.serverAiConfigured,
         serverTtsConfigured: status.serverTtsConfigured,
+        activeProvider: status.activeProvider ?? "none",
+        activeModel: status.activeModel ?? "",
         budget: status.budget,
         statusLoaded: true,
       }),

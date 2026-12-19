@@ -3,7 +3,10 @@ import { useShallow } from "zustand/react/shallow";
 
 import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import { type ChatMessageEventType } from "@/domain/event";
-import { useAiControlStore } from "@/stores/aiControlStore";
+import {
+  isServerBudgetExhausted,
+  useAiControlStore,
+} from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
 
@@ -29,15 +32,21 @@ export const ChatWindow = ({ myId }: ChatWindowProps) => {
   const addMessage = useCommunicationStore((s) => s.addMessage);
   const sendChatMessage = useEventStore((s) => s.sendChatMessage);
   const isConnected = useEventStore((s) => s.isConnected);
-  const { authMode, serverAiConfigured, setModalOpen } = useAiControlStore(
-    useShallow((s) => ({
-      authMode: s.authMode,
-      serverAiConfigured: s.serverAiConfigured,
-      setModalOpen: s.setModalOpen,
-    })),
-  );
+  const { authMode, serverAiConfigured, budget, setModalOpen } =
+    useAiControlStore(
+      useShallow((s) => ({
+        authMode: s.authMode,
+        serverAiConfigured: s.serverAiConfigured,
+        budget: s.budget,
+        setModalOpen: s.setModalOpen,
+      })),
+    );
+  const budgetExhausted =
+    authMode !== "byok" && isServerBudgetExhausted(budget);
   const aiSleeping =
-    authMode === "denied" || (authMode !== "byok" && !serverAiConfigured);
+    budgetExhausted ||
+    authMode === "denied" ||
+    (authMode !== "byok" && !serverAiConfigured);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -113,16 +122,16 @@ export const ChatWindow = ({ myId }: ChatWindowProps) => {
             {aiSleeping ? (
               <>
                 <p>
-                  Orion &amp; Nova are sleeping in public sandbox mode to avoid
-                  runaway API costs. You can chat with other visitors, or wake
-                  the agents with an owner passcode or your own Gemini key.
+                  {budgetExhausted
+                    ? "Today's free Workers AI Gemma 4 budget is spent to keep hosting at $0. You can still chat with visitors, or plug in your own Gemini key to wake Orion & Nova."
+                    : "Orion & Nova are currently paused. You can chat with other visitors, or open AI settings to add your own Gemini key or owner passcode."}
                 </p>
                 <button
                   type="button"
                   className="icon-btn chat-unlock-btn"
                   onClick={() => setModalOpen(true)}
                 >
-                  Unlock AI Agents
+                  {budgetExhausted ? "Add Gemini Key" : "AI Access Settings"}
                 </button>
               </>
             ) : (

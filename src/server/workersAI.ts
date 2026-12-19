@@ -1,0 +1,324 @@
+// Cloudflare Workers AI client for Planeo's free-tier default model
+// (@cf/google/gemma-4-26b-a4b-it). Server-only: bundled by Wrangler, never by
+// Vite, so all imports are relative.
+//
+// Cost-safety invariants:
+// - Always disables Gemma 4's hidden thinking mode (`enable_thinking: false`)
+//   so reasoning tokens cannot inflate latency or Neuron spend.
+// - Hard-caps `max_tokens` (220 for vision decisions, 120 for text chat).
+// - Runs a single attempt (no retry loop) so transient failures never double
+//   token burn; the client's next tick retries naturally.
+// - Reports actual Cloudflare `usage.neurons` back to the Durable Object ledger
+//   so rolling 24h usage stays strictly inside the 10,000 free Neurons/day tier.
+import { AIResponseSchema, type ParsedAIResponse } from "../domain/aiAction";
+import { log } from "../lib/log";
+
+export const DEFAULT_WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+
+// Cloudflare published Neuron conversion for @cf/google/gemma-4-26b-a4b-it
+// ($0.10/1M input = 9,091 Neurons, $0.30/1M output = 27,273 Neurons).
+const GEMMA4_INPUT_NEURONS_PER_M = 9_091;
+const GEMMA4_OUTPUT_NEURONS_PER_M = 27_273;
+
+// Pessimistic upfront reservations deducted BEFORE calling env.AI.run so
+// concurrent requests cannot race past the daily Neuron ceiling. Reconciled to
+// exact `usage.neurons` once inference returns (a typical vision turn uses
+// ~4.5-8 Neurons; text chat uses ~1.5-4 Neurons).
+export const ESTIMATED_VISION_NEURONS = 25;
+export const ESTIMATED_CHAT_NEURONS = 10;
+
+export const WORKERS_AI_DECISION_MAX_TOKENS = 220;
+export const WORKERS_AI_CHAT_MAX_TOKENS = 120;
+
+export const aiResponseJsonSchema: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    chatMessage: {
+      type: "string",
+      description: "A brief spoken line, one sentence or a question.",
+    },
+    memoryNote: {
+      type: "string",
+      description:
+        "Optional short factual note (under 15 words) worth remembering later.",
+    },
+    action: {
+      type: "object",
+      properties: {
+        type: { type: "string", enum: ["move", "turn", "none"] },
+        direction: {
+          type: "string",
+          enum: ["forward", "backward", "left", "right"],
+          description: "forward/backward for move; left/right for turn.",
+        },
+        distance: {
+          type: "number",
+          description: "For move: grid squares to travel, 1-5.",
+        },
+        degrees: {
+          type: "number",
+          description: "For turn: how far to rotate, 1-45.",
+        },
+      },
+      required: ["type"],
+      additionalProperties: false,
+    },
+  },
+  required: ["action"],
+  additionalProperties: false,
+};
+
+export interface WorkersAiUsageLike {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  neurons?: number;
+}
+
+export interface WorkersAiOutputLike {
+  choices?: Array<{
+    message?: {
+      content?: string | null;
+    };
+  }>;
+  response?: string;
+  usage?: WorkersAiUsageLike;
+}
+
+export const isWorkersAiAvailable = (
+  env?: Partial<Env> & Record<string, unknown>,
+): boolean => {
+  if (!env?.AI) return false;
+  if (
+    String(env["AI_WORKERS_AI_DISABLED"] ?? "") === "true" ||
+    process.env["AI_WORKERS_AI_DISABLED"] === "true"
+  ) {
+    return false;
+  }
+  return true;
+};
+
+export const getActiveWorkersAiModelName = (
+  env?: Partial<Env> & Record<string, unknown>,
+): string => {
+  const fromEnv =
+    typeof env?.["WORKERS_AI_MODEL"] === "string"
+      ? env["WORKERS_AI_MODEL"].trim()
+      : "";
+  return (
+    fromEnv ||
+    process.env["WORKERS_AI_MODEL"]?.trim() ||
+    DEFAULT_WORKERS_AI_MODEL
+  );
+};
+
+export const calculateWorkersAiNeurons = (
+  usage: WorkersAiUsageLike | undefined,
+  fallbackNeurons: number,
+): number => {
+  if (
+    usage &&
+    typeof usage.neurons === "number" &&
+    Number.isFinite(usage.neurons) &&
+    usage.neurons > 0
+  ) {
+    return usage.neurons;
+  }
+  if (
+    usage &&
+    typeof usage.prompt_tokens === "number" &&
+    typeof usage.completion_tokens === "number" &&
+    Number.isFinite(usage.prompt_tokens) &&
+    Number.isFinite(usage.completion_tokens)
+  ) {
+    const computed =
+      (usage.prompt_tokens * GEMMA4_INPUT_NEURONS_PER_M +
+        usage.completion_tokens * GEMMA4_OUTPUT_NEURONS_PER_M) /
+      1_000_000;
+    if (computed > 0) return computed;
+  }
+  return fallbackNeurons;
+};
+
+export const extractWorkersAiText = (output: unknown): string | undefined => {
+  if (!output || typeof output !== "object") return undefined;
+  const typed = output as WorkersAiOutputLike;
+  const choiceContent = typed.choices?.[0]?.message?.content;
+  if (typeof choiceContent === "string" && choiceContent.trim()) {
+    return choiceContent.trim();
+  }
+  if (typeof typed.response === "string" && typed.response.trim()) {
+    return typed.response.trim();
+  }
+  return undefined;
+};
+
+const stripCodeFences = (raw: string): string => {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+};
+
+const extractJsonCandidate = (raw: string): string => {
+  const unfenced = stripCodeFences(raw);
+  if (unfenced.startsWith("{") && unfenced.endsWith("}")) return unfenced;
+  const first = unfenced.indexOf("{");
+  const last = unfenced.lastIndexOf("}");
+  if (first !== -1 && last > first) {
+    return unfenced.slice(first, last + 1);
+  }
+  return unfenced;
+};
+
+const cleanOptionalString = (
+  value: unknown,
+  maxLength?: number,
+): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") return undefined;
+  return maxLength ? trimmed.slice(0, maxLength) : trimmed;
+};
+
+// Parses model JSON defensively against minor open-model formatting quirks
+// (markdown code fences, literal "null" strings on optional fields, or slightly
+// out-of-range numeric arguments) while still validating strictly against
+// AIResponseSchema.
+export const parseAndNormalizeDecisionJson = (
+  rawText: string,
+): ParsedAIResponse | undefined => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonCandidate(rawText));
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return undefined;
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const normalized: Record<string, unknown> = {};
+
+  const chatMessage = cleanOptionalString(record["chatMessage"], 360);
+  if (chatMessage) normalized["chatMessage"] = chatMessage;
+
+  const memoryNote = cleanOptionalString(record["memoryNote"], 160);
+  if (memoryNote) normalized["memoryNote"] = memoryNote;
+
+  const rawAction = record["action"];
+  if (rawAction === null || rawAction === undefined) {
+    normalized["action"] = null;
+  } else if (typeof rawAction === "object" && !Array.isArray(rawAction)) {
+    const a = rawAction as Record<string, unknown>;
+    if (a["type"] === "none") {
+      normalized["action"] = { type: "none" };
+    } else if (a["type"] === "move") {
+      const direction = a["direction"] === "backward" ? "backward" : "forward";
+      const rawDist = Number(a["distance"]);
+      const distance = Number.isFinite(rawDist)
+        ? Math.max(1, Math.min(5, rawDist))
+        : 1;
+      normalized["action"] = { type: "move", direction, distance };
+    } else if (a["type"] === "turn") {
+      const direction = a["direction"] === "right" ? "right" : "left";
+      const rawDeg = Number(a["degrees"]);
+      const degrees = Number.isFinite(rawDeg)
+        ? Math.max(1, Math.min(45, rawDeg))
+        : 20;
+      normalized["action"] = { type: "turn", direction, degrees };
+    } else {
+      normalized["action"] = rawAction;
+    }
+  } else {
+    normalized["action"] = rawAction;
+  }
+
+  const validated = AIResponseSchema.safeParse(normalized);
+  return validated.success ? validated.data : undefined;
+};
+
+export interface WorkersAiTextResult {
+  text?: string | undefined;
+  neurons: number;
+}
+
+export const runWorkersAiDecision = async (
+  env: Env,
+  systemInstruction: string,
+  situationText: string,
+  imageDataUrl: string,
+): Promise<WorkersAiTextResult> => {
+  const model = getActiveWorkersAiModelName(
+    env as Partial<Env> & Record<string, unknown>,
+  );
+  const output = (await env.AI.run(model as "@cf/google/gemma-4-26b-a4b-it", {
+    messages: [
+      { role: "system", content: systemInstruction },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: situationText },
+          { type: "image_url", image_url: { url: imageDataUrl } },
+        ],
+      },
+    ],
+    temperature: 0.4,
+    top_p: 0.7,
+    max_tokens: WORKERS_AI_DECISION_MAX_TOKENS,
+    chat_template_kwargs: { enable_thinking: false },
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "planeo_agent_decision",
+        strict: true,
+        schema: aiResponseJsonSchema,
+      },
+    },
+  })) as WorkersAiOutputLike;
+
+  const neurons = calculateWorkersAiNeurons(
+    output?.usage,
+    ESTIMATED_VISION_NEURONS,
+  );
+  const text = extractWorkersAiText(output);
+  log.debug("workers-ai.decision", "Completed Workers AI vision decision", {
+    model,
+    neurons: Number(neurons.toFixed(2)),
+    promptTokens: output?.usage?.prompt_tokens,
+    completionTokens: output?.usage?.completion_tokens,
+  });
+  return { text, neurons };
+};
+
+export const runWorkersAiChat = async (
+  env: Env,
+  systemInstruction: string,
+  prompt: string,
+): Promise<WorkersAiTextResult> => {
+  const model = getActiveWorkersAiModelName(
+    env as Partial<Env> & Record<string, unknown>,
+  );
+  const output = (await env.AI.run(model as "@cf/google/gemma-4-26b-a4b-it", {
+    messages: [
+      { role: "system", content: systemInstruction },
+      { role: "user", content: prompt },
+    ],
+    temperature: 0.5,
+    top_p: 0.8,
+    max_tokens: WORKERS_AI_CHAT_MAX_TOKENS,
+    chat_template_kwargs: { enable_thinking: false },
+  })) as WorkersAiOutputLike;
+
+  const neurons = calculateWorkersAiNeurons(
+    output?.usage,
+    ESTIMATED_CHAT_NEURONS,
+  );
+  const text = extractWorkersAiText(output);
+  log.debug("workers-ai.chat", "Completed Workers AI chat completion", {
+    model,
+    neurons: Number(neurons.toFixed(2)),
+    promptTokens: output?.usage?.prompt_tokens,
+    completionTokens: output?.usage?.completion_tokens,
+  });
+  return { text, neurons };
+};

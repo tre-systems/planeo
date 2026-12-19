@@ -8,6 +8,7 @@ import type { Message } from "@/domain/message";
 import {
   getEffectiveBearerToken,
   useAiControlStore,
+  type ActiveAiProvider,
   type AiBudgetTelemetry,
   type ClientAiAuthMode,
 } from "@/stores/aiControlStore";
@@ -15,8 +16,11 @@ import {
 export interface AiStatusResponse {
   authMode: ClientAiAuthMode;
   requiresAuth: boolean;
+  publicFreeTier: boolean;
   serverAiConfigured: boolean;
   serverTtsConfigured: boolean;
+  activeProvider: ActiveAiProvider;
+  activeModel: string;
   budget: AiBudgetTelemetry;
 }
 

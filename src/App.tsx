@@ -8,6 +8,7 @@ import Scene from "@/components/Scene";
 import { useAiChat } from "@/hooks/useAiChat";
 import { useEyesDataSynchronizer } from "@/hooks/useEyesDataSynchronizer";
 import { fetchAiStatus } from "@/lib/aiClient";
+import { useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
 const HomePage = () => {
@@ -30,7 +31,10 @@ const HomePage = () => {
         <Scene
           myId={myId}
           isStarted={isStarted}
-          onStart={() => setIsStarted(true)}
+          onStart={() => {
+            useAiControlStore.getState().recordActivity();
+            setIsStarted(true);
+          }}
         />
       </main>
       {isStarted && <ChatToggleButton />}

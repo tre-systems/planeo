@@ -171,8 +171,8 @@ export const synthesizeSpeech = async (
   }
 
   // Only a valid cache miss may consume a durable TTS budget slot.
-  const allowed = await consumeDurableBudget(env, "tts");
-  if (!allowed) {
+  const budget = await consumeDurableBudget(env, "tts");
+  if (!budget.allowed) {
     log.warn("tts", "Durable TTS budget reached; skipping synthesis");
     return actionError("rate-limited");
   }

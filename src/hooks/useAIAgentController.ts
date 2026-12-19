@@ -28,10 +28,12 @@ import { captureView } from "./aiAgentCapture";
 import { applyAgentAction } from "./aiAgentMovement";
 
 const VISUAL_UPDATE_INTERVAL_MS = 100; // For smoother view updates (~10 FPS)
-// How often each AI thinks (LLM call). This is the agent loop's pacing — only
-// the host runs the loop, so it lives here client-side rather than as a
-// server-side sleep in the Gemini action.
-const DECISION_MAKING_INTERVAL_MS = 5000;
+// How often each AI thinks (LLM call). With 2 staggered agents, 10 s per agent
+// means one agent moves/speaks every ~5 s while halving free-tier Neuron burn.
+// Only the host runs the loop, so it lives here client-side alongside the
+// server's global DO cooldown and Neuron caps.
+const DECISION_MAKING_INTERVAL_MS = 10_000;
+const INITIAL_DECISION_LEAD_MS = 2_500;
 // Extra wait after the server refuses a decision (unauthorized/over budget):
 // refusals are certain to repeat, so back off well past the normal cadence.
 const REFUSAL_BACKOFF_MS = 60_000;
@@ -68,7 +70,7 @@ export const useAIAgentController = (myId: string) => {
     // creating them on viewer clients would waste GPU memory. On host loss
     // the cleanup below disposes them.
     if (!isHost) return;
-    agents.forEach((agent) => {
+    agents.forEach((agent, index) => {
       if (!aiCameraRefs.current[agent.id]) {
         const cam = new PerspectiveCamera(
           75,
@@ -84,15 +86,20 @@ export const useAIAgentController = (myId: string) => {
         target.texture.colorSpace = gl.outputColorSpace;
         aiRenderTargetRefs.current[agent.id] = target;
       }
-      // Deliberately future-dated: the random offset staggers agents so
-      // their captures and LLM calls don't all land on the same frame.
+      // Stagger visual captures and LLM decisions evenly across agents so the
+      // first agent speaks quickly (~2.5 s) and subsequent turns alternate.
       if (!lastVisualUpdateTime.current[agent.id]) {
         lastVisualUpdateTime.current[agent.id] =
           Date.now() + Math.random() * VISUAL_UPDATE_INTERVAL_MS;
       }
       if (!lastDecisionTime.current[agent.id]) {
+        const staggerMs =
+          (index * DECISION_MAKING_INTERVAL_MS) / Math.max(agents.length, 1);
         lastDecisionTime.current[agent.id] =
-          Date.now() + Math.random() * DECISION_MAKING_INTERVAL_MS;
+          Date.now() -
+          DECISION_MAKING_INTERVAL_MS +
+          INITIAL_DECISION_LEAD_MS +
+          staggerMs;
       }
     });
 
@@ -292,7 +299,9 @@ export const useAIAgentController = (myId: string) => {
 
       const aiControl = useAiControlStore.getState();
       aiControl.checkIdle(now);
-      const allowDecisions = isAiLoopAllowed(useAiControlStore.getState());
+      const tabVisible = typeof document === "undefined" || !document.hidden;
+      const allowDecisions =
+        tabVisible && isAiLoopAllowed(useAiControlStore.getState());
 
       for (const agent of currentAgents) {
         if (agent.id === myId) continue;

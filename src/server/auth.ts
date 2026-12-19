@@ -1,15 +1,18 @@
-// Request authorization for billable AI and TTS routes.
+// Request authorization for AI and TTS routes.
 //
-// Fail-closed by default when AI_REQUIRE_AUTH !== "false":
-// - Owner bearer token matching AI_ACCESS_TOKEN or WORLD_WRITE_TOKEN -> "owner"
-// - Valid Cloudflare Access JWT (when CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD are
-//   configured) -> "owner"
+// Access modes (evaluated in order):
+// - Valid owner bearer token (AI_ACCESS_TOKEN / WORLD_WRITE_TOKEN) or
+//   Cloudflare Access RS256 JWT -> "owner" (AI + optional server TTS)
 // - Visitor-supplied X-Gemini-Api-Key header (BYOK, Gemini routes only) -> "byok"
-// - Otherwise -> "denied" (or "open" only when AI_REQUIRE_AUTH === "false" and
-//   no token secrets are configured, for local self-hosting).
+// - Public free-tier Workers AI when AI_PUBLIC_FREE_TIER === "true" and
+//   allowPublicFreeTier is enabled -> "free-tier" (Workers AI Gemma 4 ONLY,
+//   never paid Google APIs or /api/tts, strictly Neuron-capped in the DO)
+// - Self-host open mode when AI_REQUIRE_AUTH === "false" and no owner tokens
+//   are configured -> "open"
+// - Otherwise -> "denied" (fail-closed)
 import { tokensEqual } from "./tokenCompare";
 
-export type AiAuthMode = "owner" | "byok" | "open" | "denied";
+export type AiAuthMode = "owner" | "byok" | "free-tier" | "open" | "denied";
 
 export interface AiAuthResolution {
   mode: AiAuthMode;
@@ -20,6 +23,7 @@ export interface AuthEnvLike {
   AI_ACCESS_TOKEN?: string | undefined;
   WORLD_WRITE_TOKEN?: string | undefined;
   AI_REQUIRE_AUTH?: string | undefined;
+  AI_PUBLIC_FREE_TIER?: string | undefined;
   CF_ACCESS_TEAM_DOMAIN?: string | undefined;
   CF_ACCESS_AUD?: string | undefined;
 }
@@ -141,7 +145,7 @@ export const verifyCloudflareAccessJwt = async (
 export const authorizeAiRequest = async (
   headers: Headers,
   env: AuthEnvLike,
-  options: { allowByok: boolean },
+  options: { allowByok: boolean; allowPublicFreeTier?: boolean },
 ): Promise<AiAuthResolution> => {
   const bearer = extractBearerToken(headers);
   if (matchesOwnerToken(bearer, env)) {
@@ -161,10 +165,17 @@ export const authorizeAiRequest = async (
     }
   }
 
+  if (
+    options.allowPublicFreeTier &&
+    String(env.AI_PUBLIC_FREE_TIER ?? "") === "true"
+  ) {
+    return { mode: "free-tier" };
+  }
+
   const hasTokenConfigured = Boolean(
     env.AI_ACCESS_TOKEN || env.WORLD_WRITE_TOKEN,
   );
-  if (env.AI_REQUIRE_AUTH === "false" && !hasTokenConfigured) {
+  if (String(env.AI_REQUIRE_AUTH ?? "") === "false" && !hasTokenConfigured) {
     return { mode: "open" };
   }
 

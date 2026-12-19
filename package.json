@@ -11,6 +11,7 @@
     "dev:worker": "wrangler dev",
     "build": "vite build",
     "preview": "vite build && wrangler dev",
+    "preview:local": "vite build && wrangler dev --local --var AI_WORKERS_AI_DISABLED:true",
     "deploy": "vite build && wrangler deploy",
     "cf-typegen": "wrangler types",
     "lint": "eslint .",

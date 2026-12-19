@@ -87,15 +87,29 @@ export const consumeDurableBudget = async (
     kind === "ai" ? limits.aiHourlyLimit : limits.ttsHourlyLimit;
   const dailyLimit = kind === "ai" ? limits.aiDailyLimit : limits.ttsDailyLimit;
   const stub = env.EVENT_HUB.get(env.EVENT_HUB.idFromName("global"));
-  return stub.consumeBudget({
-    kind,
-    hourlyLimit,
-    dailyLimit,
-    neuronDailyLimit: kind === "ai" ? limits.aiNeuronsDailyLimit : 0,
-    estimatedNeurons: kind === "ai" ? options?.estimatedNeurons : 0,
-    cooldownKey: options?.cooldownKey,
-    cooldownMs: options?.cooldownMs,
-  });
+  try {
+    return await stub.consumeBudgetV2({
+      kind,
+      hourlyLimit,
+      dailyLimit,
+      neuronDailyLimit: kind === "ai" ? limits.aiNeuronsDailyLimit : 0,
+      estimatedNeurons: kind === "ai" ? options?.estimatedNeurons : 0,
+      cooldownKey: options?.cooldownKey,
+      cooldownMs: options?.cooldownMs,
+    });
+  } catch {
+    // During Cloudflare's up-to-5-minute rolling DO code update window, an
+    // active DO from the prior deployment only exposes the legacy 3-arg
+    // consumeBudget(kind, hourlyLimit, dailyLimit). Fall back cleanly so hourly
+    // and daily SQLite caps still hold without throwing.
+    const legacy = await stub.consumeBudget(kind, hourlyLimit, dailyLimit);
+    return {
+      allowed: legacy.allowed,
+      hourlyUsed: legacy.hourlyUsed ?? 0,
+      dailyUsed: legacy.dailyUsed ?? 0,
+      dailyNeurons: legacy.dailyNeurons ?? 0,
+    };
+  }
 };
 
 // Updates the pessimistic Neuron reservation with the exact `usage.neurons`

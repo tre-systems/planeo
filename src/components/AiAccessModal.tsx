@@ -192,10 +192,11 @@ export const AiAccessModal = () => {
           )}
           {budget && (
             <p className="ai-budget-line">
-              Free-tier budget · {budget.aiHourly}/{budget.aiHourlyLimit} hr ·{" "}
-              {budget.aiDaily}/{budget.aiDailyLimit} day ·{" "}
-              {budget.aiNeuronsDaily.toLocaleString()}/
-              {budget.aiNeuronsDailyLimit.toLocaleString()} Neurons
+              Free-tier budget · {budget.aiHourly ?? 0}/
+              {budget.aiHourlyLimit ?? 0} hr · {budget.aiDaily ?? 0}/
+              {budget.aiDailyLimit ?? 0} day ·{" "}
+              {(budget.aiNeuronsDaily ?? 0).toLocaleString()}/
+              {(budget.aiNeuronsDailyLimit ?? 0).toLocaleString()} Neurons
             </p>
           )}
         </div>

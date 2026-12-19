@@ -125,7 +125,26 @@ export class EventHub extends DurableObject<Env> {
 
   // --- Durable SQLite budget accounting (exact across isolates & cold starts)
 
-  consumeBudget(options: BudgetConsumeOptions): BudgetConsumeResult {
+  // Backward-compatible signature: accepts either the V2 options object or the
+  // legacy 3-argument (kind, hourlyLimit, dailyLimit) call during rolling DO
+  // updates where Worker and DO versions briefly differ.
+  consumeBudget(
+    kindOrOptions: "ai" | "tts" | BudgetConsumeOptions,
+    hourlyLimit?: number,
+    dailyLimit?: number,
+  ): BudgetConsumeResult {
+    const options: BudgetConsumeOptions =
+      typeof kindOrOptions === "string"
+        ? {
+            kind: kindOrOptions,
+            hourlyLimit: hourlyLimit ?? 0,
+            dailyLimit: dailyLimit ?? 0,
+          }
+        : kindOrOptions;
+    return this.consumeBudgetV2(options);
+  }
+
+  consumeBudgetV2(options: BudgetConsumeOptions): BudgetConsumeResult {
     const now = Date.now();
     const hourCutoff = now - ONE_HOUR_MS;
     const dayCutoff = now - ONE_DAY_MS;

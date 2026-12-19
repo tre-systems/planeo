@@ -91,11 +91,11 @@ export const isServerBudgetExhausted = (
   budget: AiBudgetTelemetry | null,
 ): boolean => {
   if (!budget) return false;
-  if (budget.aiHourly >= budget.aiHourlyLimit) return true;
-  if (budget.aiDaily >= budget.aiDailyLimit) return true;
+  if ((budget.aiHourly ?? 0) >= (budget.aiHourlyLimit ?? 0)) return true;
+  if ((budget.aiDaily ?? 0) >= (budget.aiDailyLimit ?? 0)) return true;
   if (
-    budget.aiNeuronsDailyLimit > 0 &&
-    budget.aiNeuronsDaily >= budget.aiNeuronsDailyLimit
+    (budget.aiNeuronsDailyLimit ?? 0) > 0 &&
+    (budget.aiNeuronsDaily ?? 0) >= (budget.aiNeuronsDailyLimit ?? 0)
   ) {
     return true;
   }

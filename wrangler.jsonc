@@ -27,8 +27,8 @@
   // - AI_PUBLIC_FREE_TIER="true" lets public visitors drive Orion & Nova via
   //   Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it for vision/chat and
   //   @cf/deepgram/aura-1 for shared once-per-message agent speech), strictly
-  //   bounded by the EventHub DO's SQLite ledger: 80 AI calls/hr, 400 AI
-  //   calls/24h, 60 TTS clips/hr, 200 TTS clips/24h, and 7,500 combined
+  //   bounded by the EventHub DO's SQLite ledger: 200 AI calls/hr, 400 AI
+  //   calls/24h, 100 TTS clips/hr, 200 TTS clips/24h, and 7,500 combined
   //   Neurons/24h (2,500 Neurons below Cloudflare's 10,000 free Neurons/day).
   // - AI_REQUIRE_AUTH="true" keeps server-billed Gemini fail-closed unless
   //   unlocked via AI_ACCESS_TOKEN, WORLD_WRITE_TOKEN, Cloudflare Access, or a
@@ -43,9 +43,9 @@
     "AI_ACCESS_TOKEN": "",
     "AI_REQUIRE_AUTH": "true",
     "AI_PUBLIC_FREE_TIER": "true",
-    "RATE_LIMIT_TTS_HOURLY": "60",
+    "RATE_LIMIT_TTS_HOURLY": "100",
     "RATE_LIMIT_TTS_DAILY": "200",
-    "RATE_LIMIT_AI_HOURLY": "80",
+    "RATE_LIMIT_AI_HOURLY": "200",
     "RATE_LIMIT_AI_DAILY": "400",
     "RATE_LIMIT_AI_NEURONS_DAILY": "7500",
   },

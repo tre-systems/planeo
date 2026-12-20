@@ -8,6 +8,9 @@ import { exposeStoreForDebug } from "@/lib/exposeStore";
 // camera's WASD handling in Scene so typing doesn't move the player.
 interface CommunicationStore {
   messages: Message[];
+  // Local receipt timestamps for live (non-replay) messages so auto-speech
+  // never suffers from client-vs-server clock skew.
+  liveReceivedAt: Record<string, number>;
   isChatVisible: boolean;
   isChatInputFocused: boolean;
   isSpeechMuted: boolean;
@@ -22,6 +25,7 @@ interface CommunicationStore {
 export const useCommunicationStore = create<CommunicationStore>()(
   immer((set) => ({
     messages: [],
+    liveReceivedAt: {},
     isChatVisible: false,
     isChatInputFocused: false,
     isSpeechMuted: false,
@@ -34,8 +38,11 @@ export const useCommunicationStore = create<CommunicationStore>()(
           return;
         }
         state.messages.push(message);
-        if (!state.isChatVisible && !options?.isReplay) {
-          state.unreadCount += 1;
+        if (!options?.isReplay) {
+          state.liveReceivedAt[message.id] = Date.now();
+          if (!state.isChatVisible) {
+            state.unreadCount += 1;
+          }
         }
       }),
     toggleChatVisibility: () =>

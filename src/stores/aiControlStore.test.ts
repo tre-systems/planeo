@@ -11,13 +11,13 @@ import {
 
 const healthyBudget: AiBudgetTelemetry = {
   aiHourly: 5,
-  aiHourlyLimit: 80,
+  aiHourlyLimit: 200,
   aiDaily: 20,
   aiDailyLimit: 400,
   aiNeuronsDaily: 120,
   aiNeuronsDailyLimit: 7500,
   ttsHourly: 0,
-  ttsHourlyLimit: 60,
+  ttsHourlyLimit: 100,
   ttsDaily: 0,
   ttsDailyLimit: 200,
 };
@@ -90,7 +90,7 @@ describe("aiControlStore helpers", () => {
   it("detects hourly call, daily call, and daily Neuron budget exhaustion", () => {
     expect(isServerBudgetExhausted(null)).toBe(false);
     expect(isServerBudgetExhausted(healthyBudget)).toBe(false);
-    expect(isServerBudgetExhausted({ ...healthyBudget, aiHourly: 80 })).toBe(
+    expect(isServerBudgetExhausted({ ...healthyBudget, aiHourly: 200 })).toBe(
       true,
     );
     expect(isServerBudgetExhausted({ ...healthyBudget, aiDaily: 400 })).toBe(
@@ -148,7 +148,7 @@ describe("aiControlStore helpers", () => {
       canUseServerTts({
         authMode: "free-tier",
         serverTtsConfigured: true,
-        budget: { ...healthyBudget, ttsHourly: 60 },
+        budget: { ...healthyBudget, ttsHourly: 100 },
       }),
     ).toBe(false);
   });

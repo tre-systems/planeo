@@ -28,6 +28,12 @@ test.describe("Visual Snapshots", () => {
     await page.locator("text=Click to Start").click();
     await page.waitForTimeout(3000);
 
+    // Voice is enabled by default and desktop viewports never show touch arrows.
+    await expect(
+      page.getByRole("button", { name: /Mute agent voices/i }),
+    ).toBeVisible();
+    await expect(page.locator(".touch-controls")).toBeHidden();
+
     // Diagnostic artifact only — test-results/ is gitignored. (The committed
     // screenshots/ folder holds the README image; tests must not rewrite it.)
     await page.screenshot({
@@ -73,6 +79,8 @@ test.describe("Visual Snapshots", () => {
 
     await page.locator("text=Click to Start").click();
     await page.waitForTimeout(2500);
+    // Narrow non-touch viewports (fine pointer) must also keep touch arrows hidden.
+    await expect(page.locator(".touch-controls")).toBeHidden();
     await page.screenshot({
       path: "test-results/loaded-mobile.png",
       fullPage: true,

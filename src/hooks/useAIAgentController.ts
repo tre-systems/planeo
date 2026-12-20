@@ -28,11 +28,11 @@ import { captureView } from "./aiAgentCapture";
 import { applyAgentAction } from "./aiAgentMovement";
 
 const VISUAL_UPDATE_INTERVAL_MS = 100; // For smoother view updates (~10 FPS)
-// How often each AI thinks (LLM call). With 2 staggered agents, 10 s per agent
-// means one agent moves/speaks every ~5 s while halving free-tier Neuron burn.
-// Only the host runs the loop, so it lives here client-side alongside the
-// server's global DO cooldown and Neuron caps.
-const DECISION_MAKING_INTERVAL_MS = 10_000;
+// How often each AI thinks (LLM call). With 2 staggered agents, 12 s per agent
+// means one agent moves/speaks every ~6 s — natural spacing for 3-4 s voice
+// clips while stretching the shared free-tier Neuron budget. Only the host runs
+// the loop, alongside the server's global DO cooldown and Neuron caps.
+const DECISION_MAKING_INTERVAL_MS = 12_000;
 const INITIAL_DECISION_LEAD_MS = 2_500;
 // Extra wait after the server refuses a decision (unauthorized/over budget):
 // refusals are certain to repeat, so back off well past the normal cadence.

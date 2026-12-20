@@ -47,8 +47,8 @@
 # Durable Object SQLite rolling hourly/24h hard caps (7,500 combined Neurons
 # across Gemma 4 + Deepgram Aura-1 stays safely inside Cloudflare's 10,000 free
 # Neurons/day allowance).
-# RATE_LIMIT_AI_HOURLY=80
+# RATE_LIMIT_AI_HOURLY=200
 # RATE_LIMIT_AI_DAILY=400
 # RATE_LIMIT_AI_NEURONS_DAILY=7500
-# RATE_LIMIT_TTS_HOURLY=60
+# RATE_LIMIT_TTS_HOURLY=100
 # RATE_LIMIT_TTS_DAILY=200

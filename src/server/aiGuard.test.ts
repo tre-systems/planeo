@@ -79,10 +79,10 @@ describe("agentDecisionTooSoon", () => {
   it("defaults budget caps safely inside the 10,000 free Neurons/day tier", async () => {
     const { readBudgetLimits } = await loadGuard();
     expect(readBudgetLimits()).toMatchObject({
-      aiHourlyLimit: 80,
+      aiHourlyLimit: 200,
       aiDailyLimit: 400,
       aiNeuronsDailyLimit: 7500,
-      ttsHourlyLimit: 60,
+      ttsHourlyLimit: 100,
       ttsDailyLimit: 200,
     });
   });

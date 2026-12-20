@@ -12,10 +12,10 @@ import { tokensEqual } from "./tokenCompare";
 import type { BudgetConsumeResult, BudgetStatusSnapshot } from "./eventHub";
 import type { ActionFailureReason } from "../domain/actionResult";
 
-export const DEFAULT_AI_HOURLY_LIMIT = 80;
+export const DEFAULT_AI_HOURLY_LIMIT = 200;
 export const DEFAULT_AI_DAILY_LIMIT = 400;
 export const DEFAULT_AI_NEURONS_DAILY_LIMIT = 7500;
-export const DEFAULT_TTS_HOURLY_LIMIT = 60;
+export const DEFAULT_TTS_HOURLY_LIMIT = 100;
 export const DEFAULT_TTS_DAILY_LIMIT = 200;
 
 const AI_RATE_WINDOW_MS = 60 * 60 * 1000;

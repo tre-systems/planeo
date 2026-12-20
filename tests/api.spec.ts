@@ -329,10 +329,10 @@ test.describe("AI Cost Protection & Access Control", () => {
     // Remote Workers AI is disabled in local Playwright mode so CI stays offline.
     expect(status.serverAiConfigured).toBe(false);
     expect(status.budget).toMatchObject({
-      aiHourlyLimit: 80,
+      aiHourlyLimit: 200,
       aiDailyLimit: 400,
       aiNeuronsDailyLimit: 7500,
-      ttsHourlyLimit: 60,
+      ttsHourlyLimit: 100,
       ttsDailyLimit: 200,
     });
 

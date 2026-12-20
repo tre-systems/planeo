@@ -122,22 +122,6 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
           >
             Key
           </button>
-          {ttsEnabled && (
-            <button
-              type="button"
-              className={`status-btn${!isSpeechMuted ? " status-btn--active" : ""}`}
-              aria-pressed={!isSpeechMuted}
-              aria-label={
-                isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
-              }
-              onClick={() => {
-                if (!isSpeechMuted) audioQueue.stopAll();
-                toggleSpeechMuted();
-              }}
-            >
-              {isSpeechMuted ? "Muted" : "Voice"}
-            </button>
-          )}
         </div>
       ) : (
         <button
@@ -149,6 +133,27 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
           <span>
             {budgetExhausted ? "Free Cap · Add Key" : "AI Sleeping · Unlock"}
           </span>
+        </button>
+      )}
+
+      {ttsEnabled && (
+        <button
+          type="button"
+          className={`status-btn${!isSpeechMuted ? " status-btn--active" : ""}`}
+          aria-pressed={!isSpeechMuted}
+          aria-label={
+            isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
+          }
+          onClick={() => {
+            if (!isSpeechMuted) audioQueue.stopAll();
+            toggleSpeechMuted();
+          }}
+        >
+          <span
+            className={`status-dot${!isSpeechMuted ? " status-dot--live" : ""}`}
+            aria-hidden="true"
+          />
+          <span>{isSpeechMuted ? "Muted" : "Voice On"}</span>
         </button>
       )}
 

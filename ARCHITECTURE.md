@@ -501,7 +501,7 @@ behind `GET /api/tts/:messageId` ([`src/server/routes.ts`](src/server/routes.ts)
   Start) so Orion and Nova speak sequentially without overlapping. Each message
   caches its decoded MP3 blob locally for instant Replay, exposes playback
   status/controls (`Voice`, `Stop`, `▶ Play`, `↻ Replay`), and syncs with the
-  one-click `Voice` / `Muted` toggle in both `WorldStatusBar` and `ChatWindow`.
+  one-click `Voice On` / `Muted` toggle in both `WorldStatusBar` and `ChatWindow`.
   Human visitor messages stay text-only unless manually clicked, using free
   browser `window.speechSynthesis`. Disabled when build-time `VITE_TTS_ENABLED`
   or server `TTS_ENABLED` is `"false"`.
@@ -575,10 +575,10 @@ variables are build-time: Vite inlines them into the client bundle from
 | `CF_ACCESS_AUD`               | no       | Cloudflare Access application audience tag paired with `CF_ACCESS_TEAM_DOMAIN`.                                                                                                                         | secret/env       | —                               |
 | `WORLD_WRITE_TOKEN`           | no       | Full write gate: only bearers may POST events or invoke owner routes.                                                                                                                                   | secret           | open sandbox                    |
 | `VITE_WORLD_WRITE_TOKEN`      | no       | Optional build-time write token for private/OBS host builds only (never for public sites).                                                                                                              | `.env` at build  | —                               |
-| `RATE_LIMIT_AI_HOURLY`        | no       | Rolling 1-hour hard cap for server AI calls (Durable Object SQLite).                                                                                                                                    | `wrangler.jsonc` | `80`                            |
+| `RATE_LIMIT_AI_HOURLY`        | no       | Rolling 1-hour hard cap for server AI calls (Durable Object SQLite).                                                                                                                                    | `wrangler.jsonc` | `200`                           |
 | `RATE_LIMIT_AI_DAILY`         | no       | Rolling 24-hour hard cap for server AI calls (Durable Object SQLite).                                                                                                                                   | `wrangler.jsonc` | `400`                           |
 | `RATE_LIMIT_AI_NEURONS_DAILY` | no       | Rolling 24-hour combined hard cap for Workers AI Neurons across Gemma 4 + Deepgram Aura-1 (stays 2,500 below Cloudflare's 10,000 free Neurons/day tier).                                                | `wrangler.jsonc` | `7500`                          |
-| `RATE_LIMIT_TTS_HOURLY`       | no       | Rolling 1-hour hard cap for newly synthesized shared agent TTS clips (Durable Object SQLite).                                                                                                           | `wrangler.jsonc` | `60`                            |
+| `RATE_LIMIT_TTS_HOURLY`       | no       | Rolling 1-hour hard cap for newly synthesized shared agent TTS clips (Durable Object SQLite).                                                                                                           | `wrangler.jsonc` | `100`                           |
 | `RATE_LIMIT_TTS_DAILY`        | no       | Rolling 24-hour hard cap for newly synthesized shared agent TTS clips (Durable Object SQLite).                                                                                                          | `wrangler.jsonc` | `200`                           |
 
 ### Cost & write protection
@@ -596,7 +596,7 @@ Planeo enforces multi-layer cost ceilings ([`src/server/auth.ts`](src/server/aut
 - **Exact Durable Object SQLite call + combined Neuron caps:** `EventHub`
   persists `usage_log (id, kind, ts, neurons)` in DO SQLite (safely migrated
   online via `PRAGMA table_info`), enforces rolling hourly/24h caps for AI
-  (`80`/`400`) and TTS (`60`/`200`), a combined `7,500` Neurons/24h hard ceiling
+  (`200`/`400`) and TTS (`100`/`200`), a combined `7,500` Neurons/24h hard ceiling
   across vision, chat, and speech (2,500 Neurons below Cloudflare's 10,000 free
   Neurons/day tier), and global per-agent cooldowns (`7.5 s` decision / `3 s`
   chat). Each vision/chat call deducts a pessimistic Neuron reservation _before_

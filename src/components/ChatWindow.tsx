@@ -109,7 +109,7 @@ export const ChatWindow = ({
                 toggleSpeechMuted();
               }}
             >
-              {isSpeechMuted ? "Muted" : "Voice"}
+              {isSpeechMuted ? "Muted" : "Voice On"}
             </button>
           )}
           <button

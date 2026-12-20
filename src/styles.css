@@ -464,13 +464,13 @@ body {
   color: var(--text-muted);
 }
 
-@media (max-width: 768px), (pointer: coarse) {
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
   .controls-pill {
     display: none;
   }
 }
 
-/* --- Touch Controls (mobile / coarse pointer) ----------------------------- */
+/* --- Touch Controls (touch-only devices, never narrow desktop panes) ------ */
 
 .touch-controls {
   display: none;
@@ -483,7 +483,7 @@ body {
   align-items: center;
 }
 
-@media (max-width: 768px), (pointer: coarse) {
+@media (hover: none) and (pointer: coarse) {
   .touch-controls {
     display: flex;
   }

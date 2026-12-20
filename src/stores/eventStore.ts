@@ -47,6 +47,7 @@ interface EventStoreState {
   isConnected: boolean;
   connectedAt: number;
   connectionSeq: number;
+  hasReceivedInitialHost: boolean;
   hostId: string | null;
   agents: AIAgent[];
   eventSourceInstance: EventSource | null;
@@ -102,6 +103,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
       isConnected: false,
       connectedAt: Date.now(),
       connectionSeq: 0,
+      hasReceivedInitialHost: false,
       hostId: null,
       agents: getAIAgents(),
       eventSourceInstance: null,
@@ -122,6 +124,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
           eventSourceInstance: es,
           isConnected: false,
           connectedAt: Date.now(),
+          hasReceivedInitialHost: false,
         });
 
         es.onopen = () => {
@@ -129,6 +132,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             state.isConnected = true;
             state.connectedAt = Date.now();
             state.connectionSeq += 1;
+            state.hasReceivedInitialHost = false;
           });
         };
         es.onmessage = (event: MessageEvent) => get()._handleMessage(event);
@@ -218,11 +222,11 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
           } else if (data.type === "eyeLeave") {
             useRawEyeEventStore.getState().removeEye(data.id);
           } else if (data.type === "chatMessage") {
-            // Our own live messages were added locally on send; communicationStore
-            // also deduplicates by id across reconnect replays. Mark messages
-            // predating our connection as replay so joiners aren't hit with
-            // unread badge spam or overlapping historical TTS.
-            const isReplay = data.timestamp < get().connectedAt - 1500;
+            // EventHub always flushes historical `recentChat` BEFORE the first
+            // `host` event on a connection, so `!hasReceivedInitialHost` marks
+            // replays deterministically without depending on client/server
+            // clock alignment.
+            const isReplay = !get().hasReceivedInitialHost;
             if (data.userId !== lastClientId || isReplay) {
               useCommunicationStore.getState().addMessage(data, { isReplay });
             }
@@ -236,9 +240,13 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             }
             if (data.agents && data.agents.length > 0) {
               setAIAgents(data.agents);
-              set({ hostId: data.hostId, agents: data.agents });
+              set({
+                hostId: data.hostId,
+                agents: data.agents,
+                hasReceivedInitialHost: true,
+              });
             } else {
-              set({ hostId: data.hostId });
+              set({ hostId: data.hostId, hasReceivedInitialHost: true });
             }
           }
         } catch (error) {

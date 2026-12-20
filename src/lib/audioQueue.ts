@@ -59,11 +59,16 @@ const createBrowserAudioAdapter = (): AudioPlayerAdapter => {
       if (playResult && typeof playResult.then === "function") {
         void playResult
           .then(() => {
-            audio.pause();
-            audio.currentTime = 0;
+            // Only reset if real speech playback hasn't already taken over.
+            if (audio.src === SILENT_WAV_DATA_URI) {
+              audio.pause();
+              audio.currentTime = 0;
+            }
             audio.volume = 1;
           })
           .catch(() => {
+            // Allow a subsequent click/keydown gesture to retry unlocking.
+            unlocked = false;
             audio.volume = 1;
           });
       } else {

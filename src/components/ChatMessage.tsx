@@ -56,6 +56,9 @@ export const ChatMessage = ({
   const didAutoAttemptRef = useRef(false);
   const mountedRef = useRef(true);
   const isSpeechMuted = useCommunicationStore((s) => s.isSpeechMuted);
+  const liveReceivedAt = useCommunicationStore(
+    (s) => s.liveReceivedAt[message.id],
+  );
   const statusLoaded = useAiControlStore((s) => s.statusLoaded);
   const isMyMessage = message.userId === currentUserId;
   const isAgent = isAIAgentId(message.userId);
@@ -226,7 +229,8 @@ export const ChatMessage = ({
   }, [isSpeechMuted, stopAudio]);
 
   // Auto-play live AI agent messages by default once the user has clicked Start
-  // and AI status has loaded. Historical messages replayed before Start stay
+  // and AI status has loaded. Uses local receipt timestamps so client-vs-server
+  // clock skew can never silence live agent voices; historical replays stay
   // silent until manually clicked.
   useEffect(() => {
     if (
@@ -241,14 +245,16 @@ export const ChatMessage = ({
       return;
     }
     didAutoAttemptRef.current = true;
-    if (message.timestamp < startedAt - 1500) return;
+    if (liveReceivedAt === undefined || liveReceivedAt < startedAt - 1500) {
+      return;
+    }
     void synthesizeAndPlay(false);
   }, [
     canSpeak,
     isAgent,
     isSpeechMuted,
     isStarted,
-    message.timestamp,
+    liveReceivedAt,
     startedAt,
     statusLoaded,
     synthesizeAndPlay,

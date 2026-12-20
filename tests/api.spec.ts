@@ -368,11 +368,60 @@ test.describe("AI Cost Protection & Access Control", () => {
       reason: "invalid-input",
     });
 
-    // Paid Google Cloud TTS remains strictly unauthorized in public free-tier mode.
-    const ttsRes = await request.post("/api/tts", {
+    // Arbitrary-text POST /api/tts proxy is rejected; shared agent audio is
+    // strictly served via GET /api/tts/:messageId for real AI agent messages.
+    const ttsPostRes = await request.post("/api/tts", {
       data: { text: "hello", userId: "ai-agent-1" },
     });
-    expect(await ttsRes.json()).toEqual({ ok: false, reason: "unauthorized" });
+    expect(ttsPostRes.status()).toBe(405);
+    expect(await ttsPostRes.json()).toEqual({
+      ok: false,
+      reason: "unauthorized",
+    });
+
+    // Unknown message ids return 404.
+    const missingTtsRes = await request.get("/api/tts/nonexistent-msg-id");
+    expect(missingTtsRes.status()).toBe(404);
+    expect(await missingTtsRes.json()).toEqual({
+      ok: false,
+      reason: "not-found",
+    });
+
+    // Human chat messages are never synthesized server-side (404).
+    const humanMsgId = crypto.randomUUID();
+    const humanPost = await request.post(API_ENDPOINT, {
+      data: {
+        type: "chatMessage",
+        id: humanMsgId,
+        userId: "visitor-123",
+        text: "Hello world",
+        timestamp: Date.now(),
+      },
+    });
+    expect(humanPost.ok()).toBeTruthy();
+    const humanTtsRes = await request.get(`/api/tts/${humanMsgId}`);
+    expect(humanTtsRes.status()).toBe(404);
+
+    // Real AI agent chat messages reach EventHub's single-flight TTS path and
+    // return 503 cleanly when offline local mode disables remote Workers AI.
+    const agentMsgId = crypto.randomUUID();
+    const agentPost = await request.post(API_ENDPOINT, {
+      data: {
+        type: "chatMessage",
+        id: agentMsgId,
+        userId: "ai-agent-1",
+        name: "Orion",
+        text: "I see a glowing cube ahead.",
+        timestamp: Date.now(),
+      },
+    });
+    expect(agentPost.ok()).toBeTruthy();
+    const agentTtsRes = await request.get(`/api/tts/${agentMsgId}`);
+    expect(agentTtsRes.status()).toBe(503);
+    expect(await agentTtsRes.json()).toEqual({
+      ok: false,
+      reason: "unavailable",
+    });
 
     const verifyRes = await request.post("/api/auth/verify", {
       data: { token: "wrong-passcode" },
@@ -380,7 +429,7 @@ test.describe("AI Cost Protection & Access Control", () => {
     expect(verifyRes.status()).toBe(401);
   });
 
-  test("recognizes BYOK key on status/Gemini routes while keeping TTS locked", async ({
+  test("recognizes BYOK key on status/Gemini routes while rejecting POST /api/tts", async ({
     request,
   }) => {
     const statusRes = await request.get("/api/ai/status", {
@@ -395,6 +444,7 @@ test.describe("AI Cost Protection & Access Control", () => {
       headers: { "X-Gemini-Api-Key": "AIzaSy-byok-demo-key" },
       data: { text: "hello", userId: "ai-agent-1" },
     });
+    expect(ttsRes.status()).toBe(405);
     expect(await ttsRes.json()).toEqual({ ok: false, reason: "unauthorized" });
   });
 });

@@ -8,6 +8,7 @@ import Scene from "@/components/Scene";
 import { useAiChat } from "@/hooks/useAiChat";
 import { useEyesDataSynchronizer } from "@/hooks/useEyesDataSynchronizer";
 import { fetchAiStatus } from "@/lib/aiClient";
+import { unlockAudioPlayback } from "@/lib/audioQueue";
 import {
   readSavedDisplayName,
   sanitizeDisplayName,
@@ -23,6 +24,7 @@ const HomePage = () => {
   // The start gate unlocks browser audio before the 3D world mounts; lifted
   // here so the entry screen stays free of floating HUD chrome.
   const [isStarted, setIsStarted] = useState(false);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
   const isChatVisible = useCommunicationStore((state) => state.isChatVisible);
 
   useAiChat(myId);
@@ -36,7 +38,9 @@ const HomePage = () => {
     const trimmed = chosenName.trim();
     writeSavedDisplayName(trimmed);
     setSavedName(trimmed);
+    unlockAudioPlayback();
     useAiControlStore.getState().recordActivity();
+    setStartedAt(Date.now());
     setIsStarted(true);
   };
 
@@ -55,7 +59,12 @@ const HomePage = () => {
       {/* Kept mounted while hidden so ChatMessage's TTS playback effects keep
           firing while the drawer is collapsed. */}
       <div className="chat-drawer" hidden={!isStarted || !isChatVisible}>
-        <ChatWindow myId={myId} myName={myName} />
+        <ChatWindow
+          myId={myId}
+          myName={myName}
+          isStarted={isStarted}
+          startedAt={startedAt}
+        />
       </div>
       <AiAccessModal />
     </div>

@@ -92,8 +92,8 @@ export const consumeDurableBudget = async (
       kind,
       hourlyLimit,
       dailyLimit,
-      neuronDailyLimit: kind === "ai" ? limits.aiNeuronsDailyLimit : 0,
-      estimatedNeurons: kind === "ai" ? options?.estimatedNeurons : 0,
+      neuronDailyLimit: limits.aiNeuronsDailyLimit,
+      estimatedNeurons: options?.estimatedNeurons ?? 0,
       cooldownKey: options?.cooldownKey,
       cooldownMs: options?.cooldownMs,
     });

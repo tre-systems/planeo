@@ -77,10 +77,10 @@ Read before substantial work:
   [`.dev.vars.example`](.dev.vars.example)); non-secret world config is in
   [`wrangler.jsonc`](wrangler.jsonc) `vars`; client build-time vars
   (`VITE_WORLD_WRITE_TOKEN`, `VITE_AI_AGENTS_CONFIG`, `VITE_TTS_ENABLED`) go in
-  `.env`/`.env.local` and are inlined by Vite. Default inference runs via the
-  Workers `AI` binding (`@cf/google/gemma-4-26b-a4b-it`) with no external API
-  key; `GOOGLE_AI_API_KEY` (optional Gemini) and `GOOGLE_APP_CREDS_JSON`
-  (optional owner Chirp3-HD TTS) are optional.
+  `.env`/`.env.local` and are inlined by Vite. Default inference and shared agent
+  voices run via the Workers `AI` binding (`@cf/google/gemma-4-26b-a4b-it` +
+  `@cf/deepgram/aura-1`) with no external API key; `GOOGLE_AI_API_KEY` (optional
+  Gemini) is optional.
 - Node 22+ (`package.json` `engines`).
 
 ## Architecture Rules
@@ -89,8 +89,8 @@ Read before substantial work:
   state (eyes, boxes, recent chat, subscribers, and usage budgets) lives in the
   single DO in [`src/server/eventHub.ts`](src/server/eventHub.ts), resolved by
   `idFromName("global")` and backed by embedded DO SQLite (`world_boxes`,
-  `world_agents`, `chat_history`, `usage_log`) with $0 idle hibernation — no
-  separate shared store is needed. To run multiple independent worlds, shard by
+  `world_agents`, `chat_history`, `chat_audio`, `usage_log`) with $0 idle
+  hibernation — no separate shared store is needed. To run multiple independent worlds, shard by
   DO name. The whole server graph (`worker.ts` + everything under `src/server/`)
   is bundled by Wrangler, not Vite — import domain schemas from their specific
   files via relative paths, never `@/domain` (the `@/` alias belongs to the Vite

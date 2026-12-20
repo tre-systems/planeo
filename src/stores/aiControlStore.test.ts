@@ -101,21 +101,55 @@ describe("aiControlStore helpers", () => {
     ).toBe(true);
   });
 
-  it("allows server TTS only for owner or open modes, never free-tier or BYOK", () => {
+  it("allows shared Workers AI Aura-1 TTS for all authorized modes within budget", () => {
     expect(
-      canUseServerTts({ authMode: "owner", serverTtsConfigured: true }),
+      canUseServerTts({
+        authMode: "owner",
+        serverTtsConfigured: true,
+        budget: healthyBudget,
+      }),
     ).toBe(true);
     expect(
-      canUseServerTts({ authMode: "free-tier", serverTtsConfigured: true }),
+      canUseServerTts({
+        authMode: "free-tier",
+        serverTtsConfigured: true,
+        budget: healthyBudget,
+      }),
+    ).toBe(true);
+    expect(
+      canUseServerTts({
+        authMode: "byok",
+        serverTtsConfigured: true,
+        budget: healthyBudget,
+      }),
+    ).toBe(true);
+    expect(
+      canUseServerTts({
+        authMode: "denied",
+        serverTtsConfigured: true,
+        budget: healthyBudget,
+      }),
     ).toBe(false);
     expect(
-      canUseServerTts({ authMode: "byok", serverTtsConfigured: true }),
+      canUseServerTts({
+        authMode: "open",
+        serverTtsConfigured: false,
+        budget: healthyBudget,
+      }),
     ).toBe(false);
     expect(
-      canUseServerTts({ authMode: "denied", serverTtsConfigured: true }),
+      canUseServerTts({
+        authMode: "free-tier",
+        serverTtsConfigured: true,
+        budget: { ...healthyBudget, aiNeuronsDaily: 7500 },
+      }),
     ).toBe(false);
     expect(
-      canUseServerTts({ authMode: "open", serverTtsConfigured: false }),
+      canUseServerTts({
+        authMode: "free-tier",
+        serverTtsConfigured: true,
+        budget: { ...healthyBudget, ttsHourly: 60 },
+      }),
     ).toBe(false);
   });
 

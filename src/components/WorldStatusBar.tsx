@@ -1,13 +1,17 @@
 import { useShallow } from "zustand/react/shallow";
 
 import { isAIAgentId } from "@/domain/aiAgent";
+import { audioQueue } from "@/lib/audioQueue";
 import {
   isAiLoopAllowed,
   isServerBudgetExhausted,
   useAiControlStore,
 } from "@/stores/aiControlStore";
+import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
 import { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
+
+const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
 
 export const WorldStatusBar = ({ myId }: { myId: string }) => {
   const { isConnected, hostId } = useEventStore(
@@ -21,6 +25,12 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
     return count;
   });
   const totalHumans = otherHumansCount + 1;
+  const { isSpeechMuted, toggleSpeechMuted } = useCommunicationStore(
+    useShallow((s) => ({
+      isSpeechMuted: s.isSpeechMuted,
+      toggleSpeechMuted: s.toggleSpeechMuted,
+    })),
+  );
   const {
     authMode,
     serverAiConfigured,
@@ -112,6 +122,22 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
           >
             Key
           </button>
+          {ttsEnabled && (
+            <button
+              type="button"
+              className={`status-btn${!isSpeechMuted ? " status-btn--active" : ""}`}
+              aria-pressed={!isSpeechMuted}
+              aria-label={
+                isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
+              }
+              onClick={() => {
+                if (!isSpeechMuted) audioQueue.stopAll();
+                toggleSpeechMuted();
+              }}
+            >
+              {isSpeechMuted ? "Muted" : "Voice"}
+            </button>
+          )}
         </div>
       ) : (
         <button

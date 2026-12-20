@@ -10,16 +10,16 @@
 
 Planeo is an interactive 3D web application where users and AI agents coexist and interact in a shared environment. It showcases real-time multi-user communication, AI-driven agents with vision and speech capabilities, and a dynamic physics-based world.
 
-Planeo is live at [planeo.tre.systems](https://planeo.tre.systems) with free-tier live AI agents powered by Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it`) behind strict Durable Object Neuron caps, plus optional BYOK Gemini and owner-unlocked voice. It is also designed to be self-hosted or streamed (see [docs/STREAMING.md](docs/STREAMING.md)). With `WORLD_WRITE_TOKEN` set, all world writes require the token and everyone else is a read-only spectator.
+Planeo is live at [planeo.tre.systems](https://planeo.tre.systems) with free-tier live AI agents powered by Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it` for vision/chat and `@cf/deepgram/aura-1` for shared agent voices) behind strict Durable Object Neuron caps, plus optional BYOK Gemini. It is also designed to be self-hosted or streamed (see [docs/STREAMING.md](docs/STREAMING.md)). With `WORLD_WRITE_TOKEN` set, all world writes require the token and everyone else is a read-only spectator.
 
 ## Core Features
 
 - **3D Environment & Controls:** Interactive neon-grid 3D space built with React Three Fiber, bloom post-processing, keyboard controls (`WASD`/`QE`/arrows), and touch controls on mobile and coarse-pointer devices.
 - **Real-time Multi-user Sync & Persistent World:** Every visitor and AI agent shares one `EventHub` Durable Object over a versioned Server-Sent Events (SSE) protocol (`v: 1`), with optional visitor nicknames, floating human eyeballs with distinct iris tints (and a Layer-1 local avatar visible to Orion and Nova's POV cameras), live online visitor count, active-first Host election, authenticated leave beacons (`eyeLeave`) for instant disconnect cleanup and seamless velocity handoff, and Durable Object SQLite persistence for cube poses, AI agent positions, and the latest 20 chat messages across empty rooms and restarts (hibernating at $0 when empty).
 - **AI Vision Agents with Rolling Memory:** Configurable agents (defaulting to **Orion** and **Nova**) render the scene from their own eyes at ~10 FPS on the elected host, send `320×200` snapshots plus a rolling long-term memory summary on a staggered 10 s per-agent cadence (~1 turn every 5 s across 2 agents), and decide how to move, turn, and comment. Default inference runs natively on Cloudflare Workers AI **`@cf/google/gemma-4-26b-a4b-it`** with `enable_thinking: false` and strict JSON schema outputs; visitors or owners can optionally switch to **`gemini-3.5-flash-lite`** with `ThinkingLevel.MINIMAL`.
-- **Multi-Layer Cost Safety & BYOK:** Public visitors run strictly on Workers AI within a Durable Object SQLite ledger hard-capped at **80 calls/hr**, **400 calls/24h**, and **7,500 Neurons/24h** (safely below Cloudflare's 10,000 free Neurons/day allowance), with pessimistic upfront Neuron reservation reconciled to exact `usage.neurons`, global per-agent cooldowns, a 64 KB image payload cap, single-attempt inference (no retry burn), 3-minute idle auto-pause, and hidden-tab pause. Public sessions can never fall back to paid Google APIs or `/api/tts`. Visitors can optionally supply a **Bring Your Own Gemini Key** (`sessionStorage` only) for `gemini-3.5-flash-lite` or cap overflow, while owners can unlock server features via `AI_ACCESS_TOKEN` or Cloudflare Access.
+- **Multi-Layer Cost Safety & BYOK:** Public visitors run strictly on Workers AI within a Durable Object SQLite ledger hard-capped at **80 AI calls/hr**, **400 AI calls/24h**, **60 TTS clips/hr**, **200 TTS clips/24h**, and **7,500 combined Neurons/24h** (safely below Cloudflare's 10,000 free Neurons/day allowance), with pessimistic upfront Neuron reservation reconciled to exact `usage.neurons`, global per-agent cooldowns, a 64 KB image payload cap, single-attempt inference (no retry burn), 3-minute idle auto-pause, and hidden-tab pause. Public sessions can never fall back to paid Google APIs. Visitors can optionally supply a **Bring Your Own Gemini Key** (`sessionStorage` only) for `gemini-3.5-flash-lite` or cap overflow, while owners can unlock server features via `AI_ACCESS_TOKEN` or Cloudflare Access.
 - **Multi-agent Shared Chat:** Direct mentions route to specific agents in order, group prompts elicit staggered replies from multiple agents, and general messages rotate turns across the roster — all sharing each agent's rolling exploration memory.
-- **Text-to-Speech (TTS) Controls & Caching:** Public and BYOK visitors get free browser `window.speechSynthesis` on demand. Owner-authorized sessions use Google Cloud Chirp3-HD voices deduplicated across viewers via Cloudflare Edge Cache (`caches.default`), with per-message status/playback controls (`loading`, `playing`/Stop, autoplay `blocked`/Play, cached Replay, Retry) and a voice mute toggle. Requires `GOOGLE_APP_CREDS_JSON`; disable via `VITE_TTS_ENABLED=false` (build time) or `TTS_ENABLED=false` (Worker).
+- **Shared Neural Agent Voices (Synthesized Once Globally):** Orion (`orion`) and Nova (`luna`) speak automatically by default after clicking Start via Cloudflare Workers AI **`@cf/deepgram/aura-1`**. Audio is fetched from `GET /api/tts/:messageId` through `EventHub`'s single-flight synthesizer, stored in a 20-entry DO SQLite BLOB cache plus Cloudflare Edge Cache (`Cache-Control: public, max-age=86400, immutable`), and played sequentially through a client audio queue so agents never talk over each other — 1 viewer or 100 viewers costs the exact same single synthesis call, and only real AI agent messages are eligible (human messages remain text-only with optional click-to-play browser `window.speechSynthesis`). Includes a one-click `Voice` / `Muted` toggle in the HUD and chat header plus per-message status/replay controls. Disable via `VITE_TTS_ENABLED=false` (build time) or `TTS_ENABLED=false` (Worker).
 - **Physics & Cube Art:** Rapier physics cubes display randomized Met Museum Open Access artwork on one face and react to collisions from moving visitors and agents.
 - **Installable PWA:** Workers-compatible Workbox service worker (`vite-plugin-pwa`) precaches the app shell, art textures, and Rapier WASM while keeping `/api/*` `NetworkOnly`.
 
@@ -62,12 +62,10 @@ Follow these instructions to set up and run Planeo on your local machine.
     ```
 
     - `GOOGLE_AI_API_KEY` (Optional): API key for Google Generative AI (Gemini).
-      Not required when running on the default Cloudflare Workers AI binding (`env.AI`);
+      Not required when running on the default Cloudflare Workers AI binding (`env.AI`
+      powers both `@cf/google/gemma-4-26b-a4b-it` and `@cf/deepgram/aura-1`);
       used for owner/open Gemini sessions when `AI_PROVIDER=gemini` or Workers AI is disabled.
       - _Used by: `src/server/googleAI.ts` for AI text and vision model interactions._
-    - `GOOGLE_APP_CREDS_JSON` (Optional, for owner TTS): Google Cloud service-account
-      JSON (single line) for the Text-to-Speech REST API.
-      - _Used by: `src/server/tts.ts` via `src/server/googleAuth.ts`._
 
     Non-secret world configuration lives in [`wrangler.jsonc`](wrangler.jsonc)
     under `vars`:
@@ -144,16 +142,15 @@ and deploys automatically **when the `DEPLOY_ENABLED` repo variable is `true`**,
 using the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. The
 `planeo.tre.systems` custom domain is configured in `wrangler.jsonc` (`routes`).
 
-Production secrets (`GOOGLE_AI_API_KEY`, `GOOGLE_APP_CREDS_JSON`) are set with
-`wrangler secret put <NAME>`.
+Production secrets (`GOOGLE_AI_API_KEY`, `AI_ACCESS_TOKEN`, `WORLD_WRITE_TOKEN`) are optional and set with `wrangler secret put <NAME>`.
 
 ## Key Technologies Used
 
 - React 19 + Vite 8 + `vite-plugin-pwa` (installable SPA served by a Cloudflare Worker)
-- Cloudflare Durable Objects (single `EventHub` instance for real-time state)
+- Cloudflare Durable Objects (single `EventHub` instance for real-time state, SQLite persistence, and single-flight shared TTS caching)
 - React Three Fiber + Drei + Rapier physics (`@react-three/rapier`)
 - Zustand + Immer (state management)
-- Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it`) + optional Google Gemini (`@google/genai`) + Google Cloud TTS REST (Chirp3-HD voices via Web Crypto OAuth)
+- Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it` vision/chat + `@cf/deepgram/aura-1` shared neural voices) + optional Google Gemini (`@google/genai`)
 - Server-Sent Events (versioned SSE wire protocol)
 - TypeScript + Zod 4 (shared runtime contracts)
 - Vitest + Playwright (unit tests + full Workers/DO end-to-end tests)

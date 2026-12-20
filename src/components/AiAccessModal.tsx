@@ -19,6 +19,7 @@ export const AiAccessModal = () => {
     serverAiConfigured,
     activeProvider,
     activeModel,
+    ttsModel,
     budget,
     ownerToken,
     byokApiKey,
@@ -33,6 +34,7 @@ export const AiAccessModal = () => {
       serverAiConfigured: s.serverAiConfigured,
       activeProvider: s.activeProvider,
       activeModel: s.activeModel,
+      ttsModel: s.ttsModel,
       budget: s.budget,
       ownerToken: s.ownerToken,
       byokApiKey: s.byokApiKey,
@@ -177,26 +179,34 @@ export const AiAccessModal = () => {
 
         <p className="ai-dialog-copy">
           Public sessions run on Cloudflare Workers AI{" "}
-          <code>@cf/google/gemma-4-26b-a4b-it</code> inside a strict Durable
-          Object ceiling (capped well below the 10,000 free Neurons/day tier),
-          with 3-minute idle pause, hidden-tab pause, and free browser speech.
-          Paid Google Cloud voice remains locked.
+          <code>@cf/google/gemma-4-26b-a4b-it</code> for agent vision/chat and{" "}
+          <code>@cf/deepgram/aura-1</code> for shared agent speech — synthesized
+          once globally per message in the Durable Object and shared across all
+          viewers inside a strict combined daily ceiling (capped well below the
+          10,000 free Neurons/day tier), with 3-minute idle and hidden-tab
+          auto-pause.
         </p>
 
         <div className="ai-status-box">
           <span className="ai-status-label">{statusLabel}</span>
           {activeModel && (
             <p className="ai-budget-line">
-              Model · <code>{activeModel}</code>
+              Vision/Chat · <code>{activeModel}</code>
+              {ttsModel ? (
+                <>
+                  {" "}
+                  · Voice · <code>{ttsModel}</code>
+                </>
+              ) : null}
             </p>
           )}
           {budget && (
             <p className="ai-budget-line">
-              Free-tier budget · {budget.aiHourly ?? 0}/
-              {budget.aiHourlyLimit ?? 0} hr · {budget.aiDaily ?? 0}/
-              {budget.aiDailyLimit ?? 0} day ·{" "}
+              Free-tier budget · AI {budget.aiHourly ?? 0}/
+              {budget.aiHourlyLimit ?? 0} hr · Voice {budget.ttsHourly ?? 0}/
+              {budget.ttsHourlyLimit ?? 0} hr ·{" "}
               {(budget.aiNeuronsDaily ?? 0).toLocaleString()}/
-              {(budget.aiNeuronsDailyLimit ?? 0).toLocaleString()} Neurons
+              {(budget.aiNeuronsDailyLimit ?? 0).toLocaleString()} Neurons/24h
             </p>
           )}
         </div>
@@ -253,8 +263,8 @@ export const AiAccessModal = () => {
             Owner Access Passcode
           </label>
           <p className="ai-field-hint">
-            Unlocks server-hosted Gemini &amp; Chirp3-HD voice (subject to
-            Durable Object hourly and daily hard caps).
+            Unlocks server-hosted Gemini when configured (subject to Durable
+            Object hourly and daily hard caps).
           </p>
           <div className="ai-input-row">
             <input

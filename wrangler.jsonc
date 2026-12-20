@@ -19,21 +19,22 @@
     },
   },
   "routes": [{ "pattern": "planeo.tre.systems", "custom_domain": true }],
-  // Non-secret world config. Secrets (GOOGLE_AI_API_KEY, GOOGLE_APP_CREDS_JSON,
-  // AI_ACCESS_TOKEN, and WORLD_WRITE_TOKEN when write-gating a public
-  // deployment) are set with `wrangler secret put` (or .dev.vars locally).
+  // Non-secret world config. Secrets (GOOGLE_AI_API_KEY, AI_ACCESS_TOKEN, and
+  // WORLD_WRITE_TOKEN when write-gating a public deployment) are set with
+  // `wrangler secret put` (or .dev.vars locally).
   //
   // Cost-safety model:
   // - AI_PUBLIC_FREE_TIER="true" lets public visitors drive Orion & Nova via
-  //   Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it), strictly bounded
-  //   by the EventHub DO's SQLite ledger: 80 calls/hr, 400 calls/24h, and
-  //   7,500 Neurons/24h (2,500 Neurons below Cloudflare's 10,000 free
-  //   Neurons/day allowance).
-  // - AI_REQUIRE_AUTH="true" keeps paid Google Cloud /api/tts and server-billed
-  //   Gemini fail-closed unless unlocked via AI_ACCESS_TOKEN, WORLD_WRITE_TOKEN,
-  //   Cloudflare Access, or a visitor's own BYOK Gemini key (X-Gemini-Api-Key).
-  // - WORKERS_AI_MODEL / GOOGLE_TEXT_MODEL / GOOGLE_VISION_MODEL override the
-  //   model defaults without code changes.
+  //   Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it for vision/chat and
+  //   @cf/deepgram/aura-1 for shared once-per-message agent speech), strictly
+  //   bounded by the EventHub DO's SQLite ledger: 80 AI calls/hr, 400 AI
+  //   calls/24h, 60 TTS clips/hr, 200 TTS clips/24h, and 7,500 combined
+  //   Neurons/24h (2,500 Neurons below Cloudflare's 10,000 free Neurons/day).
+  // - AI_REQUIRE_AUTH="true" keeps server-billed Gemini fail-closed unless
+  //   unlocked via AI_ACCESS_TOKEN, WORLD_WRITE_TOKEN, Cloudflare Access, or a
+  //   visitor's own BYOK Gemini key (X-Gemini-Api-Key).
+  // - WORKERS_AI_MODEL / WORKERS_AI_TTS_MODEL / GOOGLE_TEXT_MODEL /
+  //   GOOGLE_VISION_MODEL override the model defaults without code changes.
   "vars": {
     "NUMBER_OF_BOXES": "5",
     "TOTAL_AGENTS": "2",

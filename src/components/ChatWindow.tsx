@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import { type ChatMessageEventType } from "@/domain/event";
+import { audioQueue } from "@/lib/audioQueue";
 import {
   isServerBudgetExhausted,
   useAiControlStore,
@@ -18,9 +19,16 @@ const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
 interface ChatWindowProps {
   myId: string;
   myName?: string;
+  isStarted: boolean;
+  startedAt: number | null;
 }
 
-export const ChatWindow = ({ myId, myName }: ChatWindowProps) => {
+export const ChatWindow = ({
+  myId,
+  myName,
+  isStarted,
+  startedAt,
+}: ChatWindowProps) => {
   const { messages, isSpeechMuted, toggleSpeechMuted, setChatVisible } =
     useCommunicationStore(
       useShallow((s) => ({
@@ -96,7 +104,10 @@ export const ChatWindow = ({ myId, myName }: ChatWindowProps) => {
               aria-label={
                 isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
               }
-              onClick={toggleSpeechMuted}
+              onClick={() => {
+                if (!isSpeechMuted) audioQueue.stopAll();
+                toggleSpeechMuted();
+              }}
             >
               {isSpeechMuted ? "Muted" : "Voice"}
             </button>
@@ -144,7 +155,13 @@ export const ChatWindow = ({ myId, myName }: ChatWindowProps) => {
           </div>
         ) : (
           messages.map((msg) => (
-            <ChatMessage key={msg.id} message={msg} currentUserId={myId} />
+            <ChatMessage
+              key={msg.id}
+              message={msg}
+              currentUserId={myId}
+              isStarted={isStarted}
+              startedAt={startedAt}
+            />
           ))
         )}
         <div ref={messagesEndRef} />

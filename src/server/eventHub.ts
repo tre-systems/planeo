@@ -30,6 +30,7 @@ import {
 import { EYE_Y_POSITION } from "../domain/sceneConstants";
 import { log } from "../lib/log";
 
+import { readBudgetLimits } from "./aiGuard";
 import {
   MAX_PERSISTED_CHAT_MESSAGES,
   buildAgentSeedEyes,
@@ -41,6 +42,13 @@ import {
   pickHost,
 } from "./eventHubLogic";
 import { tokensEqual } from "./tokenCompare";
+import {
+  estimateAuraNeurons,
+  getAuraSpeakerForAgent,
+  isWorkersTtsAvailable,
+  prepareSpeechText,
+  synthesizeAuraSpeech,
+} from "./tts";
 
 const encoder = new TextEncoder();
 
@@ -92,6 +100,25 @@ export interface BudgetStatusSnapshot {
   ttsDaily: number;
 }
 
+export type AgentAudioResult =
+  | {
+      ok: true;
+      audio: Uint8Array;
+      mimeType: string;
+      speaker: string;
+      cached: boolean;
+    }
+  | {
+      ok: false;
+      reason: "not-found" | "rate-limited" | "invalid-input" | "unavailable";
+    };
+
+type CachedAudioEntry = {
+  audio: Uint8Array;
+  mimeType: string;
+  speaker: string;
+};
+
 export class EventHub extends DurableObject<Env> {
   private readonly eyes = new Map<string, EyeUpdateType>();
   private readonly boxes = new Map<string, BoxEventType>();
@@ -99,6 +126,8 @@ export class EventHub extends DurableObject<Env> {
   private readonly subs = new Set<Subscriber>();
   private readonly cooldowns = new Map<string, number>();
   private readonly recentlyLeft = new Map<string, number>();
+  private readonly audioCache = new Map<string, CachedAudioEntry>();
+  private readonly inFlightAudio = new Map<string, Promise<AgentAudioResult>>();
 
   private boxesInitialized = false;
 
@@ -148,6 +177,15 @@ export class EventHub extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_chat_history_ts
           ON chat_history(ts);
+        CREATE TABLE IF NOT EXISTS chat_audio (
+          message_id TEXT PRIMARY KEY,
+          speaker TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          audio BLOB NOT NULL,
+          ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_audio_ts
+          ON chat_audio(ts);
       `);
       // Safe online migration for live DOs created before the `neurons` column.
       const columns = this.ctx.storage.sql
@@ -215,15 +253,16 @@ export class EventHub extends DurableObject<Env> {
           dayCutoff,
         )
         .one()?.count ?? 0;
+    // Sum Workers AI Neurons across BOTH vision/chat ("ai") and Deepgram
+    // Aura-1 speech ("tts") so combined usage stays strictly inside the single
+    // 10,000 free Neurons/day Cloudflare allowance.
     const dailyNeurons =
-      kind === "ai"
-        ? (this.ctx.storage.sql
-            .exec<{ total: number }>(
-              "SELECT COALESCE(SUM(neurons), 0) AS total FROM usage_log WHERE kind = 'ai' AND ts >= ?",
-              dayCutoff,
-            )
-            .one()?.total ?? 0)
-        : 0;
+      this.ctx.storage.sql
+        .exec<{ total: number }>(
+          "SELECT COALESCE(SUM(neurons), 0) AS total FROM usage_log WHERE ts >= ?",
+          dayCutoff,
+        )
+        .one()?.total ?? 0;
 
     if (cooldownKey && cooldownMs > 0) {
       const lastTs = this.cooldowns.get(cooldownKey);
@@ -238,15 +277,15 @@ export class EventHub extends DurableObject<Env> {
     }
 
     const reserveNeurons =
-      kind === "ai" && Number.isFinite(estimatedNeurons) && estimatedNeurons > 0
+      Number.isFinite(estimatedNeurons) && estimatedNeurons > 0
         ? estimatedNeurons
         : 0;
 
     if (
       hourlyUsed >= hourlyLimit ||
       dailyUsed >= dailyLimit ||
-      (kind === "ai" &&
-        neuronDailyLimit > 0 &&
+      (neuronDailyLimit > 0 &&
+        reserveNeurons > 0 &&
         dailyNeurons + reserveNeurons > neuronDailyLimit)
     ) {
       return {
@@ -317,7 +356,7 @@ export class EventHub extends DurableObject<Env> {
     const aiNeuronsRaw =
       this.ctx.storage.sql
         .exec<{ total: number }>(
-          "SELECT COALESCE(SUM(neurons), 0) AS total FROM usage_log WHERE kind = 'ai' AND ts >= ?",
+          "SELECT COALESCE(SUM(neurons), 0) AS total FROM usage_log WHERE ts >= ?",
           dayCutoff,
         )
         .one()?.total ?? 0;
@@ -329,6 +368,154 @@ export class EventHub extends DurableObject<Env> {
       ttsHourly: count("tts", hourCutoff),
       ttsDaily: count("tts", dayCutoff),
     };
+  }
+
+  // --- Shared once-for-all-clients agent speech cache -----------------------
+
+  // Synthesize an AI agent's chat message AT MOST ONCE globally across all
+  // connected viewers and Cloudflare PoPs. Concurrent requests for the same
+  // messageId share one in-flight promise, and the resulting MP3 is persisted
+  // in the 20-entry `chat_audio` SQLite LRU table. Only real AI agent messages
+  // present in `recentChat` are eligible (no arbitrary TTS proxy abuse).
+  async getOrSynthesizeAgentAudio(
+    messageId: string,
+  ): Promise<AgentAudioResult> {
+    if (!messageId || messageId.length > 64) {
+      return { ok: false, reason: "invalid-input" };
+    }
+
+    const msg = this.recentChat.find((entry) => entry.id === messageId);
+    if (!msg || !this.agentIds.has(msg.userId)) {
+      return { ok: false, reason: "not-found" };
+    }
+
+    const memHit = this.audioCache.get(messageId);
+    if (memHit) {
+      return { ok: true, ...memHit, cached: true };
+    }
+
+    const dbHit = this.readPersistedAudio(messageId);
+    if (dbHit) {
+      this.rememberAudio(messageId, dbHit);
+      return { ok: true, ...dbHit, cached: true };
+    }
+
+    const existingFlight = this.inFlightAudio.get(messageId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const flight = this.synthesizeAndStoreAudio(msg).finally(() => {
+      this.inFlightAudio.delete(messageId);
+    });
+    this.inFlightAudio.set(messageId, flight);
+    return flight;
+  }
+
+  private async synthesizeAndStoreAudio(
+    msg: ChatMessageEventType,
+  ): Promise<AgentAudioResult> {
+    const envRecord = this.env as Partial<Env> & Record<string, unknown>;
+    if (!isWorkersTtsAvailable(envRecord)) {
+      return { ok: false, reason: "unavailable" };
+    }
+
+    const text = prepareSpeechText(msg.text);
+    if (!text) {
+      return { ok: false, reason: "invalid-input" };
+    }
+
+    const speaker = getAuraSpeakerForAgent(msg.userId);
+    const limits = readBudgetLimits(this.env);
+    const budget = this.consumeBudgetV2({
+      kind: "tts",
+      hourlyLimit: limits.ttsHourlyLimit,
+      dailyLimit: limits.ttsDailyLimit,
+      neuronDailyLimit: limits.aiNeuronsDailyLimit,
+      estimatedNeurons: estimateAuraNeurons(text),
+    });
+    if (!budget.allowed) {
+      log.warn("tts", "Durable TTS / Neuron budget reached; skipping", {
+        messageId: msg.id,
+        dailyNeurons: budget.dailyNeurons,
+      });
+      return { ok: false, reason: "rate-limited" };
+    }
+
+    const synthesized = await synthesizeAuraSpeech(envRecord, text, speaker);
+    if (!synthesized.ok) {
+      return { ok: false, reason: synthesized.reason };
+    }
+
+    const entry: CachedAudioEntry = {
+      audio: synthesized.audio,
+      mimeType: synthesized.mimeType,
+      speaker: synthesized.speaker,
+    };
+    this.rememberAudio(msg.id, entry);
+    this.persistAudio(msg.id, entry, msg.timestamp);
+    return { ok: true, ...entry, cached: false };
+  }
+
+  private rememberAudio(messageId: string, entry: CachedAudioEntry): void {
+    this.audioCache.set(messageId, entry);
+    while (this.audioCache.size > MAX_PERSISTED_CHAT_MESSAGES) {
+      const oldestKey = this.audioCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.audioCache.delete(oldestKey);
+    }
+  }
+
+  private readPersistedAudio(messageId: string): CachedAudioEntry | null {
+    try {
+      const rows = this.ctx.storage.sql
+        .exec<{
+          speaker: string;
+          mime_type: string;
+          audio: ArrayBuffer;
+        }>(
+          "SELECT speaker, mime_type, audio FROM chat_audio WHERE message_id = ?",
+          messageId,
+        )
+        .toArray();
+      const row = rows[0];
+      if (!row || !row.audio) return null;
+      const audio = new Uint8Array(row.audio);
+      if (audio.byteLength === 0) return null;
+      return { audio, mimeType: row.mime_type, speaker: row.speaker };
+    } catch (error) {
+      log.warn("tts", "Failed to read persisted chat audio", {
+        error: String(error),
+      });
+      return null;
+    }
+  }
+
+  private persistAudio(
+    messageId: string,
+    entry: CachedAudioEntry,
+    ts: number,
+  ): void {
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO chat_audio (message_id, speaker, mime_type, audio, ts) VALUES (?, ?, ?, ?, ?)",
+        messageId,
+        entry.speaker,
+        entry.mimeType,
+        entry.audio,
+        ts,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM chat_audio WHERE message_id NOT IN (
+          SELECT message_id FROM chat_audio ORDER BY ts DESC LIMIT ?
+        )`,
+        MAX_PERSISTED_CHAT_MESSAGES,
+      );
+    } catch (error) {
+      log.warn("tts", "Failed to persist chat audio", {
+        error: String(error),
+      });
+    }
   }
 
   async fetch(request: Request): Promise<Response> {

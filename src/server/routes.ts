@@ -15,7 +15,7 @@ import {
 import { getDurableBudgetStatus, readBudgetLimits } from "./aiGuard";
 import { authorizeAiRequest, matchesOwnerToken } from "./auth";
 import { getActiveVisionModelName } from "./googleAI";
-import { synthesizeSpeech } from "./tts";
+import { getActiveWorkersTtsModelName, isWorkersTtsAvailable } from "./tts";
 import { getActiveWorkersAiModelName } from "./workersAI";
 
 import type { ActionResult } from "../domain/actionResult";
@@ -43,14 +43,17 @@ const ChatBodySchema = z.object({
   memorySummary: z.string().max(400).optional(),
 });
 
-const TtsBodySchema = z.object({
-  text: z.string(),
-  userId: z.string(),
-});
-
 const AuthVerifyBodySchema = z.object({
   token: z.string().min(1).max(256),
 });
+
+const TTS_MESSAGE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const TTS_CACHE_TTL_SECONDS = 86_400;
+
+const getEdgeCache = (): Cache | undefined =>
+  typeof caches !== "undefined"
+    ? (caches as unknown as { default?: Cache }).default
+    : undefined;
 
 export const handleAiStatus = async (
   request: Request,
@@ -79,9 +82,10 @@ export const handleAiStatus = async (
       : activeProvider === "byok-gemini" || activeProvider === "gemini"
         ? getActiveVisionModelName()
         : "";
-  const serverTtsConfigured =
-    process.env["TTS_ENABLED"] !== "false" &&
-    Boolean(process.env["GOOGLE_APP_CREDS_JSON"]);
+  const serverTtsConfigured = isWorkersTtsAvailable(envRecord);
+  const ttsModel = serverTtsConfigured
+    ? getActiveWorkersTtsModelName(envRecord)
+    : "";
   const publicFreeTier = String(env.AI_PUBLIC_FREE_TIER ?? "") === "true";
   const requiresAuth =
     !publicFreeTier &&
@@ -97,6 +101,7 @@ export const handleAiStatus = async (
       serverTtsConfigured,
       activeProvider,
       activeModel,
+      ttsModel,
       budget: {
         aiHourly: usage.aiHourly ?? 0,
         aiHourlyLimit: limits.aiHourlyLimit,
@@ -172,19 +177,84 @@ export const handleAiChat = async (
   return Response.json(result);
 };
 
-export const handleTts = async (
+// Shared per-message agent audio endpoint (`GET /api/tts/:messageId`).
+// Checks Cloudflare Edge Cache first (zero DO wakeups for repeat/regional
+// viewers), then delegates to EventHub's single-flight synthesizer so audio is
+// created at most once globally across all clients for real AI agent messages.
+export const handleGetTtsAudio = async (
   request: Request,
   env: Env,
   ctx: ExecutionContext,
+  rawMessageId: string,
 ): Promise<Response> => {
-  const body = TtsBodySchema.safeParse(await readJson(request));
-  if (!body.success) return Response.json(INVALID, { status: 400 });
-  // TTS calls server-billed Google Cloud — never allow public free-tier,
-  // anonymous, or BYOK Gemini keys.
+  const messageId = decodeURIComponent(rawMessageId).trim();
+  if (!TTS_MESSAGE_ID_RE.test(messageId)) {
+    return Response.json(INVALID, { status: 400 });
+  }
+
   const auth = await authorizeAiRequest(request.headers, env, {
-    allowByok: false,
-    allowPublicFreeTier: false,
+    allowByok: true,
+    allowPublicFreeTier: true,
   });
-  const result = await synthesizeSpeech(env, ctx, body.data, auth);
-  return Response.json(result);
+  if (auth.mode === "denied") {
+    return Response.json(
+      { ok: false, reason: "unauthorized" } satisfies ActionResult<never>,
+      { status: 401 },
+    );
+  }
+
+  const cache = getEdgeCache();
+  let cacheKey: Request | undefined;
+  if (cache) {
+    try {
+      cacheKey = new Request(
+        `https://planeo-tts-cache.internal/v2/${encodeURIComponent(messageId)}`,
+      );
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+    } catch {
+      // Fall through cleanly to the Durable Object cache/synthesizer.
+    }
+  }
+
+  const stub = env.EVENT_HUB.get(env.EVENT_HUB.idFromName("global"));
+  let result;
+  try {
+    result = await stub.getOrSynthesizeAgentAudio(messageId);
+  } catch {
+    return Response.json(
+      { ok: false, reason: "unavailable" } satisfies ActionResult<never>,
+      { status: 503 },
+    );
+  }
+
+  if (!result.ok) {
+    const status =
+      result.reason === "not-found"
+        ? 404
+        : result.reason === "rate-limited"
+          ? 429
+          : result.reason === "invalid-input"
+            ? 400
+            : 503;
+    return Response.json(result, {
+      status,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+
+  const audioResponse = new Response(new Uint8Array(result.audio), {
+    status: 200,
+    headers: {
+      "Content-Type": result.mimeType,
+      "Cache-Control": `public, max-age=${TTS_CACHE_TTL_SECONDS}, immutable`,
+      "X-Planeo-Voice": result.speaker,
+    },
+  });
+
+  if (cache && cacheKey) {
+    ctx.waitUntil(cache.put(cacheKey, audioResponse.clone()).catch(() => {}));
+  }
+
+  return audioResponse;
 };

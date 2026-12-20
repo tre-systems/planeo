@@ -1,192 +1,207 @@
-// Google Cloud TTS behind the Worker's /api/tts route. Server-only: bundled
-// into the Worker by Wrangler, never by Vite.
+// Shared agent speech synthesis via Cloudflare Workers AI (@cf/deepgram/aura-1).
+// Server-only: bundled into the Worker by Wrangler, never by Vite.
 //
-// Protected by the same auth policy as /api/ai/* (no anonymous Chirp3-HD
-// billing), deduplicated across viewers via Cloudflare Edge Cache keyed by
-// SHA-256(voiceName + text), and capped globally in the EventHub DO SQLite
-// budget ledger.
-import { z } from "zod";
-
-import {
-  actionError,
-  actionOk,
-  type ActionResult,
-} from "../domain/actionResult";
+// Synthesis is invoked strictly from the EventHub Durable Object's single-flight
+// `getOrSynthesizeAgentAudio(messageId)` path so audio is generated AT MOST ONCE
+// globally across all connected viewers, strictly for real AI agent messages in
+// `recentChat`, and accounted against the shared DO SQLite daily Neuron ceiling
+// (staying safely under Cloudflare's 10,000 free Neurons/day allowance).
 import { log } from "../lib/log";
-import { retry } from "../lib/retry";
 
-import { consumeDurableBudget } from "./aiGuard";
-import { getGoogleAccessToken } from "./googleAuth";
+export const DEFAULT_WORKERS_AI_TTS_MODEL = "@cf/deepgram/aura-1";
+export const MAX_TTS_CHARS = 240;
+export const MAX_TTS_AUDIO_BYTES = 512 * 1024; // 512 KB sanity cap (~30 s MP3)
 
-import type { AiAuthResolution } from "./auth";
+// Cloudflare Workers AI Deepgram Aura-1 speakers.
+export const AURA_SPEAKERS = [
+  "orion",
+  "luna",
+  "asteria",
+  "arcas",
+  "athena",
+  "orpheus",
+  "hera",
+  "helios",
+  "stella",
+  "perseus",
+  "angus",
+  "zeus",
+] as const;
 
-const TTS_ENDPOINT = "https://texttospeech.googleapis.com/v1/text:synthesize";
-const TTS_CACHE_TTL_SECONDS = 86_400;
+export type AuraSpeaker = (typeof AURA_SPEAKERS)[number];
 
-const chirp3Voices = [
-  "en-GB-Chirp3-HD-Aoede",
-  "en-GB-Chirp3-HD-Charon",
-  "en-GB-Chirp3-HD-Fenrir",
-  "en-GB-Chirp3-HD-Kore",
-  "en-GB-Chirp3-HD-Leda",
-  "en-GB-Chirp3-HD-Orus",
-  "en-GB-Chirp3-HD-Puck",
-  "en-GB-Chirp3-HD-Zephyr",
-  "en-IN-Chirp3-HD-Aoede",
-  "en-IN-Chirp3-HD-Charon",
-  "en-IN-Chirp3-HD-Fenrir",
-  "en-IN-Chirp3-HD-Kore",
-  "en-IN-Chirp3-HD-Leda",
-  "en-IN-Chirp3-HD-Orus",
-  "en-IN-Chirp3-HD-Puck",
-  "en-IN-Chirp3-HD-Zephyr",
-  "en-US-Chirp3-HD-Aoede",
-  "en-US-Chirp3-HD-Charon",
-  "en-US-Chirp3-HD-Fenrir",
-  "en-US-Chirp3-HD-Kore",
-  "en-US-Chirp3-HD-Leda",
-  "en-US-Chirp3-HD-Orus",
-  "en-US-Chirp3-HD-Puck",
-  "en-US-Chirp3-HD-Zephyr",
-];
+// Remaining pool for any custom configured AI agents beyond Orion & Nova.
+const EXTRA_AGENT_SPEAKERS: readonly AuraSpeaker[] = AURA_SPEAKERS.slice(2);
 
-const SynthesizeSpeechParamsSchema = z.object({
-  text: z.string().min(1, "Text cannot be empty.").max(1000, "Text too long."),
-  userId: z.string().min(1, "User ID cannot be empty."),
-});
+export interface WorkersTtsEnvLike {
+  AI?: Env["AI"] | undefined;
+  TTS_ENABLED?: string | undefined;
+  WORKERS_AI_TTS_MODEL?: string | undefined;
+  AI_WORKERS_AI_DISABLED?: string | undefined;
+}
 
-type SynthesizeSpeechParams = z.infer<typeof SynthesizeSpeechParamsSchema>;
+export type AuraSynthesisResult =
+  | { ok: true; audio: Uint8Array; mimeType: string; speaker: AuraSpeaker }
+  | { ok: false; reason: "unavailable" | "invalid-input" };
 
-export type SynthesizeSpeechResult = ActionResult<{ audioBase64: string }>;
+export const getActiveWorkersTtsModelName = (env?: WorkersTtsEnvLike): string =>
+  (env?.WORKERS_AI_TTS_MODEL || DEFAULT_WORKERS_AI_TTS_MODEL).trim();
 
-// Deterministically map a userId to a voice so each speaker is consistent.
-const getVoiceForUser = (userId: string): string => {
+export const isWorkersTtsAvailable = (env?: WorkersTtsEnvLike): boolean => {
+  if (!env) return false;
+  if (
+    env.TTS_ENABLED === "false" ||
+    (typeof process !== "undefined" && process.env?.["TTS_ENABLED"] === "false")
+  ) {
+    return false;
+  }
+  if (env.AI_WORKERS_AI_DISABLED === "true") return false;
+  return Boolean(env.AI && typeof env.AI.run === "function");
+};
+
+// Deterministically assign distinct natural Deepgram voices: Orion gets the
+// crisp male `orion` voice, Nova gets the clear female `luna` voice, and any
+// additional custom agents hash cleanly across the remaining 10 voices.
+export const getAuraSpeakerForAgent = (agentId: string): AuraSpeaker => {
+  if (agentId === "ai-agent-1") return "orion";
+  if (agentId === "ai-agent-2") return "luna";
   let hash = 0;
-  for (let i = 0; i < userId.length; i++) {
-    const char = userId.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
+  for (let i = 0; i < agentId.length; i++) {
+    hash = (hash * 31 + agentId.charCodeAt(i)) | 0;
   }
-  const voiceIndex = Math.abs(hash) % chirp3Voices.length;
-  return chirp3Voices[voiceIndex];
+  return EXTRA_AGENT_SPEAKERS[Math.abs(hash) % EXTRA_AGENT_SPEAKERS.length];
 };
 
-const sha256Hex = async (input: string): Promise<string> => {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(input),
+// Normalize and cap agent text for synthesis without slicing mid-word.
+export const prepareSpeechText = (raw: string): string => {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.startsWith("/")) return "";
+  if (cleaned.length <= MAX_TTS_CHARS) return cleaned;
+  const sliced = cleaned.slice(0, MAX_TTS_CHARS);
+  const lastBreak = Math.max(
+    sliced.lastIndexOf(". "),
+    sliced.lastIndexOf("! "),
+    sliced.lastIndexOf("? "),
+    sliced.lastIndexOf(" "),
   );
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return (lastBreak > 40 ? sliced.slice(0, lastBreak) : sliced).trim();
 };
 
-const getEdgeCache = (): Cache | undefined =>
-  typeof caches !== "undefined"
-    ? (caches as unknown as { default?: Cache }).default
-    : undefined;
+// Cloudflare bills @cf/deepgram/aura-1 at $0.015 / 1k chars ≈ 1,363.64 Neurons
+// per 1,000 input characters. Reserve a ~6% conservative margin so combined
+// Gemma 4 + Aura-1 usage never exceeds the free 10,000 Neurons/day tier.
+export const estimateAuraNeurons = (text: string): number =>
+  Math.max(15, Math.ceil(text.length * 1.45));
 
-const performSynthesis = async (
-  text: string,
-  voiceName: string,
-  languageCode: string,
-): Promise<SynthesizeSpeechResult> => {
+const decodeBase64ToBytes = (b64: string): Uint8Array => {
+  const cleaned = b64.includes(",") ? b64.slice(b64.indexOf(",") + 1) : b64;
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+};
+
+const readStreamToBytes = async (
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> => {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    const audioContent = await retry(
-      async () => {
-        const token = await getGoogleAccessToken();
-        const res = await fetch(TTS_ENDPOINT, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            input: { text },
-            voice: { name: voiceName, languageCode },
-            audioConfig: { audioEncoding: "MP3" },
-          }),
-        });
-        if (!res.ok) {
-          throw new Error(
-            `TTS ${res.status}: ${(await res.text()).slice(0, 200)}`,
-          );
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > MAX_TTS_AUDIO_BYTES) {
+          throw new Error("TTS audio exceeded max size");
         }
-        const data = (await res.json()) as { audioContent?: string };
-        if (!data.audioContent) throw new Error("No audio content");
-        return data.audioContent;
-      },
-      { attempts: 2 },
-    );
-    return actionOk({ audioBase64: audioContent });
-  } catch (error) {
-    log.error("tts", "Synthesis error", { error: String(error) });
-    return actionError("unavailable");
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
   }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
 };
 
-export const synthesizeSpeech = async (
-  env: Env,
-  ctx: ExecutionContext,
-  params: SynthesizeSpeechParams,
-  auth: AiAuthResolution,
-): Promise<SynthesizeSpeechResult> => {
-  if (auth.mode !== "owner" && auth.mode !== "open") {
-    return actionError("unauthorized");
+const extractAudioBytes = async (raw: unknown): Promise<Uint8Array | null> => {
+  if (!raw) return null;
+  if (raw instanceof Response) {
+    if (!raw.ok) {
+      const detail = await raw.text().catch(() => "");
+      throw new Error(`Aura TTS HTTP ${raw.status}: ${detail.slice(0, 160)}`);
+    }
+    return new Uint8Array(await raw.arrayBuffer());
   }
-
-  const ttsEnabled = process.env["TTS_ENABLED"] !== "false";
-  if (!ttsEnabled) {
-    return actionError("unavailable");
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (typeof ReadableStream !== "undefined" && raw instanceof ReadableStream) {
+    return readStreamToBytes(raw as ReadableStream<Uint8Array>);
   }
-
-  const validationResult = SynthesizeSpeechParamsSchema.safeParse(params);
-  if (!validationResult.success) {
-    log.warn("tts", "Invalid parameters", {
-      details: validationResult.error.flatten(),
-    });
-    return actionError("invalid-input");
+  if (typeof raw === "string" && raw.length > 0) {
+    return decodeBase64ToBytes(raw);
   }
-
-  const { text, userId } = validationResult.data;
-  const voiceName = getVoiceForUser(userId);
-  const languageCode = voiceName.split("-").slice(0, 2).join("-");
-
-  // Check Cloudflare Edge Cache first so multiple viewers hearing the same
-  // message never trigger duplicate billable Chirp3-HD synthesis calls.
-  const cache = getEdgeCache();
-  let cacheKey: Request | undefined;
-  if (cache) {
-    try {
-      const hash = await sha256Hex(`${voiceName}\0${text}`);
-      cacheKey = new Request(`https://planeo-tts-cache.internal/v1/${hash}`);
-      const cached = await cache.match(cacheKey);
-      if (cached) {
-        const audioBase64 = await cached.text();
-        if (audioBase64) return actionOk({ audioBase64 });
-      }
-    } catch {
-      // Cache lookup failure falls through cleanly to synthesis.
+  if (typeof raw === "object" && "audio" in raw) {
+    const audioVal = (raw as { audio?: unknown }).audio;
+    if (typeof audioVal === "string" && audioVal.length > 0) {
+      return decodeBase64ToBytes(audioVal);
     }
   }
+  return null;
+};
 
-  // Only a valid cache miss may consume a durable TTS budget slot.
-  const budget = await consumeDurableBudget(env, "tts");
-  if (!budget.allowed) {
-    log.warn("tts", "Durable TTS budget reached; skipping synthesis");
-    return actionError("rate-limited");
+// Single-attempt Workers AI Deepgram Aura-1 synthesis (no retries so transient
+// errors can never double-spend Neurons).
+export const synthesizeAuraSpeech = async (
+  env: WorkersTtsEnvLike,
+  rawText: string,
+  speaker: AuraSpeaker,
+): Promise<AuraSynthesisResult> => {
+  if (!isWorkersTtsAvailable(env) || !env.AI) {
+    return { ok: false, reason: "unavailable" };
   }
+  const text = prepareSpeechText(rawText);
+  if (!text) return { ok: false, reason: "invalid-input" };
 
-  const result = await performSynthesis(text, voiceName, languageCode);
-  if (result.ok && cache && cacheKey) {
-    const cachedResponse = new Response(result.value.audioBase64, {
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": `public, max-age=${TTS_CACHE_TTL_SECONDS}`,
-      },
+  const model = getActiveWorkersTtsModelName(env);
+  try {
+    // Pass returnRawResponse so Cloudflare Workers AI returns a Response with
+    // raw audio/mpeg bytes directly.
+    const raw = await (
+      env.AI.run as (
+        m: string,
+        input: Record<string, unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<unknown>
+    )(model, { text, speaker, encoding: "mp3" }, { returnRawResponse: true });
+
+    const audio = await extractAudioBytes(raw);
+    if (
+      !audio ||
+      audio.byteLength === 0 ||
+      audio.byteLength > MAX_TTS_AUDIO_BYTES
+    ) {
+      log.warn("tts", "Workers AI Aura returned invalid audio payload", {
+        model,
+        speaker,
+        bytes: audio?.byteLength ?? 0,
+      });
+      return { ok: false, reason: "unavailable" };
+    }
+    return { ok: true, audio, mimeType: "audio/mpeg", speaker };
+  } catch (error) {
+    log.error("tts", "Workers AI Aura synthesis failed", {
+      model,
+      speaker,
+      error: String(error),
     });
-    ctx.waitUntil(cache.put(cacheKey, cachedResponse).catch(() => {}));
+    return { ok: false, reason: "unavailable" };
   }
-
-  return result;
 };

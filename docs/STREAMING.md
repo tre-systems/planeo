@@ -40,11 +40,11 @@ read-only SSE stream. Leave both unset for private local play.
   allowance; optional owner/BYOK Gemini uses `gemini-3.5-flash-lite` with
   `ThinkingLevel.MINIMAL`.
 - Durable Object SQLite caps default to `RATE_LIMIT_AI_HOURLY=80`,
-  `RATE_LIMIT_AI_DAILY=400`, and `RATE_LIMIT_AI_NEURONS_DAILY=7500` for AI
-  inference, plus `RATE_LIMIT_TTS_HOURLY=60` and `RATE_LIMIT_TTS_DAILY=200` for
-  cache-missed Chirp3-HD TTS synthesis. Raise those vars in `wrangler.jsonc` for
-  longer private streams, and set `WORLD_WRITE_TOKEN` or `AI_ACCESS_TOKEN` to
-  restrict write/owner access.
+  `RATE_LIMIT_AI_DAILY=400`, `RATE_LIMIT_TTS_HOURLY=60`,
+  `RATE_LIMIT_TTS_DAILY=200`, and `RATE_LIMIT_AI_NEURONS_DAILY=7500` combined
+  across Gemma 4 vision/chat and Deepgram Aura-1 shared agent voices. Raise
+  those vars in `wrangler.jsonc` for longer private streams, and set
+  `WORLD_WRITE_TOKEN` or `AI_ACCESS_TOKEN` to restrict write/owner access.
 - Stream in scheduled blocks rather than 24/7; close the host tab and the
   agent loop stops with it.
 

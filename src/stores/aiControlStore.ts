@@ -57,6 +57,7 @@ export interface AiControlState {
   serverTtsConfigured: boolean;
   activeProvider: ActiveAiProvider;
   activeModel: string;
+  ttsModel: string;
   statusLoaded: boolean;
   budget: AiBudgetTelemetry | null;
   ownerToken: string;
@@ -83,6 +84,7 @@ interface AiControlActions {
     serverTtsConfigured: boolean;
     activeProvider?: ActiveAiProvider;
     activeModel?: string;
+    ttsModel?: string;
     budget: AiBudgetTelemetry;
   }) => void;
 }
@@ -120,13 +122,42 @@ export const isAiLoopAllowed = (
   return false;
 };
 
-// Public free-tier and BYOK visitors use free browser speechSynthesis; only
-// owner / local open sessions may call server-billed Google Cloud Chirp3-HD.
+export const isTtsBudgetExhausted = (
+  budget: AiBudgetTelemetry | null,
+): boolean => {
+  if (!budget) return false;
+  if (
+    (budget.ttsHourlyLimit ?? 0) > 0 &&
+    (budget.ttsHourly ?? 0) >= (budget.ttsHourlyLimit ?? 0)
+  ) {
+    return true;
+  }
+  if (
+    (budget.ttsDailyLimit ?? 0) > 0 &&
+    (budget.ttsDaily ?? 0) >= (budget.ttsDailyLimit ?? 0)
+  ) {
+    return true;
+  }
+  if (
+    (budget.aiNeuronsDailyLimit ?? 0) > 0 &&
+    (budget.aiNeuronsDaily ?? 0) >= (budget.aiNeuronsDailyLimit ?? 0)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+// Shared Workers AI Deepgram Aura-1 speech is available by default to all
+// authorized sessions (including public free-tier and BYOK) when configured
+// and within the shared Durable Object Neuron & TTS caps.
 export const canUseServerTts = (
-  state: Pick<AiControlState, "authMode" | "serverTtsConfigured">,
+  state: Pick<AiControlState, "authMode" | "serverTtsConfigured"> & {
+    budget?: AiBudgetTelemetry | null;
+  },
 ): boolean =>
   state.serverTtsConfigured &&
-  (state.authMode === "owner" || state.authMode === "open");
+  state.authMode !== "denied" &&
+  !isTtsBudgetExhausted(state.budget ?? null);
 
 export const getEffectiveBearerToken = (
   state: Pick<AiControlState, "ownerToken">,
@@ -141,6 +172,7 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
     serverTtsConfigured: false,
     activeProvider: "none",
     activeModel: "",
+    ttsModel: "",
     statusLoaded: false,
     budget: null,
     ownerToken: readSession(OWNER_TOKEN_KEY),
@@ -209,6 +241,7 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
         serverTtsConfigured: status.serverTtsConfigured,
         activeProvider: status.activeProvider ?? "none",
         activeModel: status.activeModel ?? "",
+        ttsModel: status.ttsModel ?? "",
         budget: status.budget,
         statusLoaded: true,
       }),

@@ -21,6 +21,7 @@ export interface AiStatusResponse {
   serverTtsConfigured: boolean;
   activeProvider: ActiveAiProvider;
   activeModel: string;
+  ttsModel?: string;
   budget: AiBudgetTelemetry;
 }
 
@@ -116,8 +117,31 @@ export const generateAiChatMessage = (
     { includeByok: true, writeTokenOverride: writeToken },
   );
 
-export const synthesizeSpeechAction = (params: {
-  text: string;
-  userId: string;
-}): Promise<ActionResult<{ audioBase64: string }>> =>
-  postAction("/api/tts", params, { includeByok: false });
+export const fetchAgentSpeechBlob = async (
+  messageId: string,
+): Promise<ActionResult<{ blob: Blob; voice: string }>> => {
+  try {
+    const response = await fetch(`/api/tts/${encodeURIComponent(messageId)}`, {
+      method: "GET",
+      headers: buildAuthHeaders({ includeByok: true }),
+    });
+    if (!response.ok) {
+      if (response.status === 401) return { ok: false, reason: "unauthorized" };
+      if (response.status === 429) return { ok: false, reason: "rate-limited" };
+      if (response.status === 400)
+        return { ok: false, reason: "invalid-input" };
+      return { ok: false, reason: "unavailable" };
+    }
+    const blob = await response.blob();
+    if (!blob.size) return { ok: false, reason: "unavailable" };
+    return {
+      ok: true,
+      value: {
+        blob,
+        voice: response.headers.get("X-Planeo-Voice") ?? "",
+      },
+    };
+  } catch {
+    return { ok: false, reason: "unavailable" };
+  }
+};

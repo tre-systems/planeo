@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isAIAgentId, senderDisplayName } from "@/domain/aiAgent";
 import type { Message } from "@/domain/message";
-import { synthesizeSpeechAction } from "@/lib/aiClient";
+import { fetchAgentSpeechBlob } from "@/lib/aiClient";
+import { audioQueue } from "@/lib/audioQueue";
 import { log } from "@/lib/log";
 import { canUseServerTts, useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
-import { useEventStore } from "@/stores/eventStore";
 
 const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
 
@@ -16,6 +16,8 @@ type SpeechStatus =
 interface ChatMessageProps {
   message: Message;
   currentUserId: string;
+  isStarted: boolean;
+  startedAt: number | null;
 }
 
 const formatTime = (timestamp: number): string => {
@@ -43,37 +45,36 @@ const supportsBrowserSpeech = (): boolean =>
   "speechSynthesis" in window &&
   typeof SpeechSynthesisUtterance !== "undefined";
 
-export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioSrcRef = useRef<string | null>(null);
+export const ChatMessage = ({
+  message,
+  currentUserId,
+  isStarted,
+  startedAt,
+}: ChatMessageProps) => {
+  const objectUrlRef = useRef<string | null>(null);
   const usingBrowserSpeechRef = useRef(false);
   const didAutoAttemptRef = useRef(false);
   const mountedRef = useRef(true);
   const isSpeechMuted = useCommunicationStore((s) => s.isSpeechMuted);
+  const statusLoaded = useAiControlStore((s) => s.statusLoaded);
   const isMyMessage = message.userId === currentUserId;
+  const isAgent = isAIAgentId(message.userId);
   const canSpeak = ttsEnabled && !isMyMessage && !message.text.startsWith("/");
 
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>("idle");
   const speakerName = senderDisplayName(message);
-  const isAgent = isAIAgentId(message.userId);
 
   const stopAudio = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.onended = null;
-      audioRef.current.onerror = null;
-      audioRef.current.src = "";
-      audioRef.current = null;
-    }
+    audioQueue.stop(message.id);
     if (usingBrowserSpeechRef.current && supportsBrowserSpeech()) {
       window.speechSynthesis.cancel();
       usingBrowserSpeechRef.current = false;
     }
-  }, []);
+  }, [message.id]);
 
   const playBrowserFallback = useCallback((): boolean => {
     if (!supportsBrowserSpeech()) return false;
-    stopAudio();
+    audioQueue.stopAll();
     const utterance = new SpeechSynthesisUtterance(message.text);
     utterance.pitch = speakerPitch(message.userId);
     utterance.rate = 1.0;
@@ -99,65 +100,62 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
       usingBrowserSpeechRef.current = false;
       return false;
     }
-  }, [message.text, message.userId, stopAudio]);
+  }, [message.text, message.userId]);
 
-  const playFromSrc = useCallback(
-    async (src: string) => {
-      stopAudio();
-      const audio = new Audio(src);
-      audioRef.current = audio;
-
-      audio.onended = () => {
-        if (mountedRef.current && audioRef.current === audio) {
-          audioRef.current = null;
-          setSpeechStatus("played");
-        }
+  const playQueuedSrc = useCallback(
+    (src: string, immediate: boolean) => {
+      const item = {
+        id: message.id,
+        src,
+        onStart: () => {
+          if (mountedRef.current) setSpeechStatus("playing");
+        },
+        onEnd: () => {
+          if (mountedRef.current) setSpeechStatus("played");
+        },
+        onBlocked: () => {
+          if (mountedRef.current) setSpeechStatus("blocked");
+        },
+        onError: () => {
+          if (mountedRef.current) setSpeechStatus("error");
+        },
+        onCancelled: () => {
+          if (mountedRef.current) {
+            setSpeechStatus((prev) => (prev === "playing" ? "played" : "idle"));
+          }
+        },
       };
-
-      audio.onerror = (event) => {
-        if (mountedRef.current && audioRef.current === audio) {
-          log.warn("chat-tts", "Audio playback error event", {
-            event: String(event),
-            mediaError: String(audio.error),
-          });
-          audioRef.current = null;
-          setSpeechStatus("error");
-        }
-      };
-
-      try {
-        await audio.play();
-        if (mountedRef.current && audioRef.current === audio) {
-          setSpeechStatus("playing");
-        }
-      } catch (playError) {
-        if (mountedRef.current && audioRef.current === audio) {
-          log.warn("chat-tts", "Audio play() promise rejected", {
-            error: String(playError),
-          });
-          audioRef.current = null;
-          setSpeechStatus("blocked");
-        }
+      if (immediate) {
+        audioQueue.playNow(item);
+      } else {
+        audioQueue.enqueue(item);
       }
     },
-    [stopAudio],
+    [message.id],
   );
 
   const synthesizeAndPlay = useCallback(
     async (isManual: boolean) => {
-      if (audioSrcRef.current) {
-        await playFromSrc(audioSrcRef.current);
+      if (objectUrlRef.current) {
+        playQueuedSrc(objectUrlRef.current, isManual);
         return;
       }
 
-      // Only call server-billed Chirp3-HD TTS when owner/open auth is active
-      // and server credentials exist; otherwise use free browser speech.
+      // Only AI agents (Orion & Nova) use shared server Workers AI Aura-1
+      // audio (generated once globally in EventHub for all clients). Human
+      // visitor messages stay text-only unless clicked, using browser speech.
+      if (!isAgent) {
+        if (isManual) {
+          if (!playBrowserFallback()) setSpeechStatus("error");
+        }
+        return;
+      }
+
       const serverTtsAllowed = canUseServerTts(useAiControlStore.getState());
       if (!serverTtsAllowed) {
         if (isManual) {
           if (!playBrowserFallback()) setSpeechStatus("error");
         } else {
-          // Stay quiet in unauthenticated public sandbox unless clicked.
           setSpeechStatus("idle");
         }
         return;
@@ -165,38 +163,47 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
 
       setSpeechStatus("synthesizing");
       try {
-        const result = await synthesizeSpeechAction({
-          text: message.text,
-          userId: message.userId,
-        });
-
+        const result = await fetchAgentSpeechBlob(message.id);
         if (!mountedRef.current) return;
 
         if (!result.ok) {
-          log.warn("chat-tts", "Synthesis refused/failed", {
+          log.warn("chat-tts", "Shared agent audio unavailable", {
+            messageId: message.id,
             reason: result.reason,
           });
-          if (!playBrowserFallback()) {
-            setSpeechStatus("error");
+          if (isManual) {
+            if (!playBrowserFallback()) setSpeechStatus("error");
+          } else {
+            // Stay quietly idle on automatic playback if daily free cap is
+            // reached or offline locally, instead of playing robotic voices.
+            setSpeechStatus("idle");
           }
           return;
         }
 
-        const src = `data:audio/mp3;base64,${result.value.audioBase64}`;
-        audioSrcRef.current = src;
-        await playFromSrc(src);
+        // Guard against user muting while the fetch was in flight.
+        if (!isManual && useCommunicationStore.getState().isSpeechMuted) {
+          setSpeechStatus("idle");
+          return;
+        }
+
+        const url = URL.createObjectURL(result.value.blob);
+        objectUrlRef.current = url;
+        playQueuedSrc(url, isManual);
       } catch (error) {
         if (mountedRef.current) {
-          log.error("chat-tts", "Failed to synthesize speech", {
+          log.error("chat-tts", "Failed to load shared agent audio", {
             error: String(error),
           });
-          if (!playBrowserFallback()) {
-            setSpeechStatus("error");
+          if (isManual) {
+            if (!playBrowserFallback()) setSpeechStatus("error");
+          } else {
+            setSpeechStatus("idle");
           }
         }
       }
     },
-    [message.text, message.userId, playBrowserFallback, playFromSrc],
+    [isAgent, message.id, playBrowserFallback, playQueuedSrc],
   );
 
   useEffect(() => {
@@ -204,26 +211,46 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
     return () => {
       mountedRef.current = false;
       stopAudio();
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
     };
   }, [stopAudio]);
 
+  // Immediately silence this message if the user mutes agent voices mid-speech.
   useEffect(() => {
-    if (!canSpeak || isSpeechMuted || didAutoAttemptRef.current) return;
-    didAutoAttemptRef.current = true;
-    // Skip automatic speech synthesis for historical chat replayed on join;
-    // clicking the per-message Voice button still plays it on demand.
-    const connectedAt = useEventStore.getState().connectedAt;
-    if (message.timestamp < connectedAt - 1500) return;
-    void synthesizeAndPlay(false);
-    return () => {
+    if (isSpeechMuted) {
       stopAudio();
-    };
+    }
+  }, [isSpeechMuted, stopAudio]);
+
+  // Auto-play live AI agent messages by default once the user has clicked Start
+  // and AI status has loaded. Historical messages replayed before Start stay
+  // silent until manually clicked.
+  useEffect(() => {
+    if (
+      !canSpeak ||
+      !isAgent ||
+      !isStarted ||
+      startedAt === null ||
+      !statusLoaded ||
+      isSpeechMuted ||
+      didAutoAttemptRef.current
+    ) {
+      return;
+    }
+    didAutoAttemptRef.current = true;
+    if (message.timestamp < startedAt - 1500) return;
+    void synthesizeAndPlay(false);
   }, [
     canSpeak,
+    isAgent,
     isSpeechMuted,
-    message.id,
+    isStarted,
     message.timestamp,
-    stopAudio,
+    startedAt,
+    statusLoaded,
     synthesizeAndPlay,
   ]);
 

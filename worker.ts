@@ -7,7 +7,7 @@ import {
   handleAiDecision,
   handleAiStatus,
   handleAuthVerify,
-  handleTts,
+  handleGetTtsAudio,
 } from "./src/server/routes";
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -52,6 +52,24 @@ export default {
       return withSecurityHeaders(await handleAiStatus(request, env));
     }
 
+    if (request.method === "GET" && url.pathname.startsWith("/api/tts/")) {
+      const messageId = url.pathname.slice("/api/tts/".length);
+      return withSecurityHeaders(
+        await handleGetTtsAudio(request, env, ctx, messageId),
+      );
+    }
+
+    if (url.pathname === "/api/tts") {
+      // Arbitrary-text POST synthesis is disabled; shared agent speech is
+      // served exclusively via GET /api/tts/:messageId.
+      return withSecurityHeaders(
+        Response.json(
+          { ok: false, reason: "unauthorized" },
+          { status: 405, headers: { Allow: "GET" } },
+        ),
+      );
+    }
+
     if (request.method === "POST") {
       if (url.pathname === "/api/auth/verify")
         return withSecurityHeaders(await handleAuthVerify(request, env));
@@ -59,8 +77,6 @@ export default {
         return withSecurityHeaders(await handleAiDecision(request, env));
       if (url.pathname === "/api/ai/chat")
         return withSecurityHeaders(await handleAiChat(request, env));
-      if (url.pathname === "/api/tts")
-        return withSecurityHeaders(await handleTts(request, env, ctx));
     }
 
     if (url.pathname.startsWith("/api/")) {

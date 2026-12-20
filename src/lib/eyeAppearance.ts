@@ -77,17 +77,18 @@ export const writeSavedDisplayName = (name: string): void => {
   }
 };
 
-// Spread joining visitors across a small arrival gallery around (48, y, 120)
-// so two concurrent visitors never spawn inside each other's eyeballs while
-// still facing the cubes and AI agents down -Z.
+// Spread joining visitors across a 5×3 arrival gallery around (48, y, 120)
+// using 18-unit steps (> 2 * EYE_RADIUS = 16) so concurrent visitors never
+// overlap inside each other's spheres while facing the cubes and agents down -Z.
 const SPAWN_BASE_X = 48;
 const SPAWN_BASE_Z = 120;
+const SPAWN_STEP = 18;
 
 export const getPlayerSpawnPosition = (
   id: string,
 ): [number, number, number] => {
   const h = hashId(id);
-  const slotX = ((h % 9) - 4) * 5; // -20 .. +20 in 5-unit steps (> EYE_RADIUS)
-  const slotZ = ((Math.floor(h / 9) % 5) - 2) * 5; // -10 .. +10
+  const slotX = ((h % 5) - 2) * SPAWN_STEP; // -36 .. +36 in 18-unit steps
+  const slotZ = ((Math.floor(h / 5) % 3) - 1) * SPAWN_STEP; // -18, 0, +18
   return [SPAWN_BASE_X + slotX, EYE_Y_POSITION, SPAWN_BASE_Z + slotZ];
 };

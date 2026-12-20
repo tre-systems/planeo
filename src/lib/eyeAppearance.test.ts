@@ -32,16 +32,17 @@ describe("eyeAppearance", () => {
     );
   });
 
-  it("spreads visitors deterministically across the arrival gallery", () => {
+  it("spreads visitors deterministically across non-overlapping arrival slots", () => {
     const a1 = getPlayerSpawnPosition("visitor-a");
     const a2 = getPlayerSpawnPosition("visitor-a");
     const b = getPlayerSpawnPosition("visitor-b");
 
     expect(a1).toEqual(a2);
     expect(a1).not.toEqual(b);
-    expect(a1[0]).toBeGreaterThanOrEqual(28);
-    expect(a1[0]).toBeLessThanOrEqual(68);
-    expect(a1[2]).toBeGreaterThanOrEqual(110);
-    expect(a1[2]).toBeLessThanOrEqual(130);
+    expect(Math.hypot(a1[0] - b[0], a1[2] - b[2])).toBeGreaterThanOrEqual(18);
+    expect(a1[0]).toBeGreaterThanOrEqual(12);
+    expect(a1[0]).toBeLessThanOrEqual(84);
+    expect(a1[2]).toBeGreaterThanOrEqual(102);
+    expect(a1[2]).toBeLessThanOrEqual(138);
   });
 });

@@ -20,7 +20,7 @@ export const Eye = ({ eye, rigidBodyRef }: EyeProps) => {
   return (
     <RigidBody
       ref={rigidBodyRef}
-      colliders="ball"
+      colliders={false}
       type="kinematicPosition"
       position={eye.position}
     >

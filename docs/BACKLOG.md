@@ -6,10 +6,12 @@ is already a tracked, deliberate quirk. The patterns the code follows are in
 
 ## Deliberate gaps (intentional — context, not bugs)
 
-- **One shared world, by design.** All real-time state (eyes, boxes, subscribers)
-  lives in a single `EventHub` Durable Object resolved by `idFromName("global")` —
-  in-memory and ephemeral, no external store needed. For multiple worlds, shard by
-  DO name rather than adding a backing store.
+- **One shared world, by design.** All real-time state (eyes, boxes, recent chat,
+  subscribers, and usage budgets) lives in a single `EventHub` Durable Object
+  resolved by `idFromName("global")`, backed by the DO's embedded SQLite storage
+  (no external Redis or database needed) and hibernating at $0 when empty. For
+  multiple independent worlds, shard by DO name rather than adding a separate
+  backing store.
 - **Agent POV thumbnails are host-only.** Only the host renders each agent's
   offscreen view, so viewer clients display a `Host-only POV` badge in the
   `AIAgentViews` HUD — that redundant per-frame work is exactly what the host
@@ -18,9 +20,9 @@ is already a tracked, deliberate quirk. The patterns the code follows are in
   DO) runs only under the Workers runtime; the Vite dev server proxies `/api`
   to a local `wrangler dev` (`npm run dev:worker`), or use `npm run preview`
   for the full runtime in one server.
-- **Auto-deploy paused.** CI deploys only when the `DEPLOY_ENABLED` repo variable
-  is `true` (currently unset). The `planeo.tre.systems` custom domain is already
-  configured in `wrangler.jsonc` and takes effect once deploy is re-enabled.
+- **Opt-in CI auto-deploy.** Production runs at `planeo.tre.systems` via
+  `npm run deploy`; CI deploys automatically on pushes to `main` only when the
+  `DEPLOY_ENABLED` repo variable is set to `"true"`.
 
 ## Outstanding work
 
@@ -34,8 +36,9 @@ infrastructure:
   art cubes).
 - **Synced cube artwork.** Box colors and physics poses are server-authoritative;
   art image and face selection remain random per client.
-- **User-to-user chat UX.** Human visitors share the same chat stream, though
-  identities and presence indicators are minimal.
-- **Persistent profiles.** Identities are ephemeral `nanoid` ids today.
-- **SSE → WebSocket + DO hibernation.** A bidirectional transport with hibernation
-  would cut idle cost and simplify egress; evaluate when traffic warrants it.
+- **Persistent visitor accounts.** Visitors can pick an optional nickname
+  persisted in `sessionStorage`, while underlying client ids remain ephemeral
+  per-tab `nanoid` ids.
+- **SSE → WebSocket + DO hibernation.** A bidirectional transport with WebSocket
+  hibernation would simplify disconnect detection further and reduce DO wall
+  time while visitors are idle; evaluate when traffic warrants it.

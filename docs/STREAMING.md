@@ -33,14 +33,18 @@ read-only SSE stream. Leave both unset for private local play.
 
 ## Keeping model spend predictable
 
-- The agent decision loop calls the vision model roughly every 5 seconds per
-  agent. With the default `gemini-3.1-flash-lite` and two agents, a 2-hour
-  stream costs on the order of £1–2 of API usage. Cost scales linearly with
-  `TOTAL_AGENTS` and inversely with the decision interval.
-- `RATE_LIMIT_AI_HOURLY` (default 2000) caps billable Gemini calls per rolling
-  hour, and `RATE_LIMIT_TTS_HOURLY` (default 240) does the same for TTS
-  synthesis. With `WORLD_WRITE_TOKEN` set, the AI routes also refuse callers
-  without the token.
+- The agent decision loop runs every 10 seconds per agent (staggered ~5 seconds
+  apart across two agents) and pauses automatically when the tab is hidden or
+  idle for 3 minutes. By default, inference runs on Cloudflare Workers AI
+  (`@cf/google/gemma-4-26b-a4b-it`) within Cloudflare's 10,000 free Neurons/day
+  allowance; optional owner/BYOK Gemini uses `gemini-3.5-flash-lite` with
+  `ThinkingLevel.MINIMAL`.
+- Durable Object SQLite caps default to `RATE_LIMIT_AI_HOURLY=80`,
+  `RATE_LIMIT_AI_DAILY=400`, and `RATE_LIMIT_AI_NEURONS_DAILY=7500` for AI
+  inference, plus `RATE_LIMIT_TTS_HOURLY=60` and `RATE_LIMIT_TTS_DAILY=200` for
+  cache-missed Chirp3-HD TTS synthesis. Raise those vars in `wrangler.jsonc` for
+  longer private streams, and set `WORLD_WRITE_TOKEN` or `AI_ACCESS_TOKEN` to
+  restrict write/owner access.
 - Stream in scheduled blocks rather than 24/7; close the host tab and the
   agent loop stops with it.
 

@@ -57,8 +57,8 @@ digraph PlaneoRealtimeDataFlow {
       color="#b9d8ff", fillcolor="#f5faff", style="rounded,filled", penwidth=1.8, margin=18
     ];
     cam [label=<<B>Camera move / box drag</B>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
-    report [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>useEyePositionReporting</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">poll 100 ms · change-detect</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
-    beacon [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eventEgress</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">POST /api/events · beacon, or fetch with write token</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    report [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>useEyePositionReporting</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">poll 100 ms · 10 s keepalive · reconnect re-announce</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    beacon [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eventEgress + leave beacon</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">POST /api/events · authenticated sid leave on pagehide</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     cam -> report -> beacon;
   }
 
@@ -73,8 +73,8 @@ digraph PlaneoRealtimeDataFlow {
       labelloc=t, labeljust=l,
       color="#99d5cf", fillcolor="#f0fdfa", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    setstate [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>setEye / setBox</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EventSchema (v:1) · merge pose + vel</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
-    bcast [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>broadcast</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">data: &lt;json&gt; to all subscribers + host/roster replay on connect<BR/>backed-up readers dropped · alarm purges stale eyes 30 s</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+    setstate [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>setEye / setBox / chat</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EventSchema (v:1) · merge pose + vel · DO SQLite persist</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+    bcast [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>broadcast + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes/boxes/chat replay before active-first host election<BR/>eyeLeave on close · 30 s stale sweep (AI-exempt) · $0 idle</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
     setstate -> bcast;
   }
 
@@ -97,14 +97,14 @@ digraph PlaneoRealtimeDataFlow {
     eyesAnim [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eyesStore</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">Vector3 lerp · opacity fade</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     eyesRender [label=<<B>Eyes (R3F render)</B>>, color="#15803d", fillcolor="#d8f5de:#effcf2", penwidth=3.0];
 
-    chat [label=<<B>communicationStore</B>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    chat [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>communicationStore</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">id dedupe · replay TTS/unread guard</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     chatUI [label=<<B>ChatWindow (render)</B>>, color="#15803d", fillcolor="#d8f5de:#effcf2", penwidth=3.0];
 
     boxAnim [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>boxStore</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">SimulationTick lerp · host velocity handoff</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     boxRender [label=<<B>ServerDrivenBoxes (render)</B>>, color="#15803d", fillcolor="#d8f5de:#effcf2", penwidth=3.0];
 
     es -> handle;
-    handle -> raw [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">eyeUpdate</FONT></TD></TR></TABLE>>];
+    handle -> raw [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">eyeUpdate / eyeLeave</FONT></TD></TR></TABLE>>];
     handle -> chat [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">chatMessage</FONT></TD></TR></TABLE>>];
     handle -> boxAnim [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">box / host</FONT></TD></TR></TABLE>>];
     raw -> sync -> eyesAnim -> eyesRender;

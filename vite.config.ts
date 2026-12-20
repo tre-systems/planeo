@@ -16,8 +16,9 @@ export default defineConfig({
       manifest: false,
       injectRegister: false,
       workbox: {
-        // Precache app shell, art textures, and Rapier WASM.
+        // Precache app shell, art textures, and Rapier WASM (skip social OG image).
         globPatterns: ["**/*.{js,css,html,ico,png,jpg,jpeg,svg,wasm,json}"],
+        globIgnores: ["og.jpg"],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: "index.html",
         // Never intercept Worker/Durable Object endpoints (SSE + billable POSTs).

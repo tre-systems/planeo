@@ -1,6 +1,25 @@
 {
   "name": "planeo",
   "version": "0.1.0",
+  "description": "Shared 3D multi-agent world where human visitors and AI vision agents explore, push physics cubes, and talk in real time on Cloudflare Workers and Durable Objects.",
+  "license": "MIT",
+  "homepage": "https://planeo.tre.systems",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tre-systems/planeo.git"
+  },
+  "keywords": [
+    "react-three-fiber",
+    "threejs",
+    "rapier",
+    "cloudflare-workers",
+    "durable-objects",
+    "workers-ai",
+    "gemma",
+    "gemini",
+    "multi-agent",
+    "pwa"
+  ],
   "private": true,
   "type": "module",
   "engines": {

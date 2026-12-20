@@ -56,9 +56,9 @@ digraph PlaneoSystemOverview {
       labelloc=t, labeljust=l,
       color="#b9d8ff", fillcolor="#f5faff", style="rounded,filled", penwidth=1.8, margin=20
     ];
-    scene [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>React Three Fiber scene</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">Scene · Eyes · Boxes · HUD · TouchControls</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    scene [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>React Three Fiber scene</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">Scene · Eyes · LocalPlayerEye (L1) · Boxes · HUD · TouchControls</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     hooks [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Hooks</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">useEventSource · useEyePositionReporting · SimulationTick<BR/>useAIAgentController · useAiChat (multi-agent routing)</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
-    stores [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Zustand stores</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">event · rawEye · eyes · box · chat · agentMemory · aiVision</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    stores [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Zustand stores</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">event · rawEye · eyes · box · chat · agentMemory · aiControl · aiVision</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     transport [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Transport</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EventSource (SSE in) · eventEgress POST (out)</FONT></TD></TR></TABLE>>];
     scene -> hooks [style=invis];
     hooks -> stores [style=invis];
@@ -104,8 +104,8 @@ digraph PlaneoSystemOverview {
         labelloc=t, labeljust=l,
         color="#99d5cf", fillcolor="#f0fdfa", style="rounded,filled", penwidth=1.8, margin=18
       ];
-      do_state [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>In-memory state</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes · boxes (pose + vel) · host · agents</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
-      do_sse [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>SSE broadcast + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">text/event-stream · alarm purges stale eyes</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+      do_state [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Memory + DO SQLite state</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes · boxes · chat_history · usage_log · active-first host</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+      do_sse [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>SSE broadcast + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">text/event-stream · leave=1 beacon · $0 idle hibernation</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
       do_state -> do_sse [style=invis];
     }
   }
@@ -126,7 +126,7 @@ digraph PlaneoSystemOverview {
   }
 
   transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">GET /api/events  (SSE)</FONT></TD></TR></TABLE>>, lhead=cluster_worker];
-  transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">POST eyeUpdate / boxUpdate / chat</FONT></TD></TR></TABLE>>, style=dashed, color="#6b7280", fontcolor="#6b7280"];
+  transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">POST eyeUpdate / boxUpdate / chat / leave=1</FONT></TD></TR></TABLE>>, style=dashed, color="#6b7280", fontcolor="#6b7280"];
   entry -> do_state [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">/api/events → stub</FONT></TD></TR></TABLE>>, lhead=cluster_do];
   entry -> pages [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">all other requests</FONT></TD></TR></TABLE>>, lhead=cluster_next];
   scene -> actions [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">POST /api/ai/* · /api/tts (aiClient)</FONT></TD></TR></TABLE>>, ltail=cluster_browser, lhead=cluster_next, style=dashed, color="#6b7280", fontcolor="#6b7280"];

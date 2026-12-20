@@ -179,9 +179,11 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   cached (the Gemini client; the OAuth token, cached with an expiry).
 - **Workers-native crypto.** Google auth is REST + Web Crypto (RS256), never the
   gRPC `@google-cloud/*` SDKs (which don't run on Workers).
-- **Retry every external hop.** Every call that leaves the process goes through
-  `retry()` (capped exponential backoff + jitter, `lib/retry.ts`) — Gemini,
-  TTS, and the OAuth token exchange. Nothing external is called bare.
+- **Retry paid external hops; single-shot free-tier inference.** Gemini, Google
+  Cloud TTS, and OAuth token exchanges go through `retry()` (capped exponential
+  backoff + jitter, `lib/retry.ts`). Cloudflare Workers AI calls are
+  intentionally single-attempt (`workersAI.ts`) so transient errors never
+  double-spend daily Neurons.
 - **Degrade, don't die.** Optional capabilities fail to a quieter world, never a
   broken one: missing API keys leave a walkable world without agent thought or
   speech, `postChatMessageToEvents` is best-effort so a broken hub can't take
@@ -440,17 +442,20 @@ the unified tick drives two cadences:
 [`generateAiActionAndChat`](src/server/ai.ts) is the server side, behind
 `POST /api/ai/decision` ([`src/server/routes.ts`](src/server/routes.ts)). The
 static "newly-awakened, disoriented" persona goes in `systemInstruction`
-(byte-identical every call, so the changing parts come last — the ordering
-Gemini's implicit prefix caching wants); the dynamic turn (name, pose, rolling
-long-term memory, recent actions, chat history, then the image) goes in the user
-content. The response is constrained-decoded against a Gemini `responseSchema`
-(`temperature 0.4`, `maxOutputTokens 320`), so fences and malformed JSON are
-impossible; the result is still validated against `AIResponseSchema`
-(`{ chatMessage?, memoryNote?, action }`), which also enforces the ranges and
-lengths `Schema` cannot express. If there's a chat message it broadcasts it to
-the `EventHub` DO via the `EVENT_HUB` binding (on the `env` threaded from
-`worker.ts`) and returns the action. Pacing is the host's job: the `~5 s` cadence
-lives in `useAIAgentController`, so the action returns as soon as Gemini does.
+(byte-identical every call, so changing parts come last for implicit prefix
+caching); the dynamic turn (name, pose, rolling long-term memory, recent
+actions, chat history, then the image) goes in the user content. Default
+Workers AI calls constrain decoding via OpenAI-compatible `response_format`
+`json_schema` (`enable_thinking: false`, `max_tokens: 220`, compact single
+`amount` action normalized into `AIResponseSchema`); optional BYOK/owner Gemini
+calls constrain decoding via Gemini `responseSchema` (`ThinkingLevel.MINIMAL`,
+`temperature 0.4`, `maxOutputTokens 320`). Both paths validate the parsed JSON
+against `AIResponseSchema` (`{ chatMessage?, memoryNote?, action }`), which
+enforces the ranges and lengths JSON Schema cannot express. If there is a chat
+message it is persisted and broadcast through the `EventHub` DO via the
+`EVENT_HUB` binding (on the `env` threaded from `worker.ts`) before returning
+the action. Pacing is coordinated by `useAIAgentController` (10 s per agent,
+staggered ~5 s apart) backed by the DO's per-agent cooldown.
 
 ### Text chat replies
 
@@ -624,12 +629,10 @@ configures the client build, PWA plugin, and dev proxy;
 - `npm run cf-typegen` — `wrangler types`; rerun after editing `wrangler.jsonc`.
 
 CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml): a `check` job
-(`npm run verify:ci`) gates every push and PR, a non-gating `e2e` job runs the
-Playwright suite in parallel, and a `deploy` job ships to Cloudflare via
-[`cloudflare/wrangler-action`](https://github.com/cloudflare/wrangler-action) on
-push to `main`. Auto-deploy is gated behind the `DEPLOY_ENABLED` repo variable,
-currently unset — so the app is **not currently deployed**. Set it to `true`
-(`gh variable set DEPLOY_ENABLED --body true`), with the `CLOUDFLARE_API_TOKEN`
-and `CLOUDFLARE_ACCOUNT_ID` secrets, to re-enable. The `planeo.tre.systems`
-custom domain is already configured in [`wrangler.jsonc`](wrangler.jsonc)
-(`routes`) and takes effect once deployed.
+(`npm run verify:ci`) gates every push and PR, an `e2e` job runs the full
+Playwright suite against `wrangler dev` in parallel, and a `deploy` job ships to
+Cloudflare via [`cloudflare/wrangler-action`](https://github.com/cloudflare/wrangler-action)
+on push to `main` when the `DEPLOY_ENABLED` repo variable is `"true"` (with
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets). Production runs
+live at <https://planeo.tre.systems> (deployed via `npm run deploy` or CI when
+`DEPLOY_ENABLED` is enabled).

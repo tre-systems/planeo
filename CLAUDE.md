@@ -5,12 +5,12 @@ verification commands, architecture rules, and the code map in this repo.
 
 Key reflexes for Planeo:
 
-- Work on `main` and push there. A push to `main` runs CI; it deploys to
-  **Cloudflare Workers** only when the `DEPLOY_ENABLED` repo variable is `true`
-  (currently unset, so the app is not presently deployed). After a code change
-  confirm CI is green and verify runtime behavior with `npm run preview` (or
-  smoke-test the live app if deploy is re-enabled). Docs-only changes just need
-  commit + push.
+- Work on `main` and push there. A push to `main` runs CI (`check` + Playwright
+  `e2e`); CI auto-deploys to **Cloudflare Workers** when `DEPLOY_ENABLED` is
+  `"true"`, and manual deploys run via `npm run deploy` (live at
+  <https://planeo.tre.systems>). After a code change confirm CI is green and
+  verify runtime behavior locally with `npm run preview` (and live after
+  deploying). Docs-only changes just need commit + push.
 - The gate before pushing is `npm run verify` (eslint, prettier, `tsc --noEmit`,
   diagram check, vitest unit tests); CI runs the non-fixing `verify:ci`.
   `npm run check` adds the Playwright e2e suite. `npm run preview`

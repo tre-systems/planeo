@@ -63,6 +63,12 @@ export default {
         return withSecurityHeaders(await handleTts(request, env, ctx));
     }
 
+    if (url.pathname.startsWith("/api/")) {
+      return withSecurityHeaders(
+        Response.json({ error: "Not found" }, { status: 404 }),
+      );
+    }
+
     void ctx;
     return withSecurityHeaders(await env.ASSETS.fetch(request));
   },

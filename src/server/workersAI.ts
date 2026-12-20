@@ -45,14 +45,15 @@ export const aiResponseJsonSchema: Record<string, unknown> = {
     action: {
       type: "object",
       properties: {
-        type: { type: "string", enum: ["move", "turn"] },
+        type: { type: "string", enum: ["approach", "lookAt", "move", "turn"] },
+        target: { type: "string" },
         direction: {
           type: "string",
           enum: ["forward", "backward", "left", "right"],
         },
         amount: { type: "number" },
       },
-      required: ["type", "direction", "amount"],
+      required: ["type", "target", "direction", "amount"],
       additionalProperties: false,
     },
   },
@@ -62,14 +63,19 @@ export const aiResponseJsonSchema: Record<string, unknown> = {
 
 // Workers AI compiles `json_schema` into a structural grammar without injecting
 // schema `description`s into the prompt, so append a brief field guide so
-// Gemma 4 consistently pursues goals, speaks crisply, and explores actively.
+// Gemma 4 uses semantic targeting (`approach` / `lookAt`) naturally alongside
+// direct `move` / `turn` actions.
 const WORKERS_AI_DECISION_FORMAT_GUIDE = `
 
 Respond ONLY as compact single-line JSON with these exact keys:
 - "chatMessage": one punchy spoken line (max 12 words) reacting to a landmark, cube, agent, or visitor — OR "" (empty string) when simply moving/turning with nothing new to say. Never repeat recent lines.
 - "memoryNote": short factual note under 12 words about something new you noticed (or "" if nothing new).
-- "currentGoal": short active intention under 10 words to pursue across turns (e.g. "Push yellow cube onto Central Plinth" or "Inspect the East Archway").
-- "action": {"type":"move","direction":"forward"|"backward","amount":1-5} OR {"type":"turn","direction":"left"|"right","amount":15-45}. Use your spatial radar to navigate intentionally.`;
+- "currentGoal": short active intention under 10 words to pursue across turns (e.g. "Meet Vega by the East Archway" or "Push yellow cube onto Central Plinth").
+- "action": pick the most natural action:
+  * {"type":"approach","target":"<name>","direction":"forward","amount":1} — smoothly turn and glide over to any named agent, visitor, colored cube (e.g. "red cube"), or landmark ("Central Plinth", "North Obelisk", "East Archway", "West Spire", "South Pillars").
+  * {"type":"lookAt","target":"<name>","direction":"left","amount":1} — smoothly turn in place to gaze directly at that agent, visitor, cube, or landmark.
+  * {"type":"move","target":"","direction":"forward"|"backward","amount":1-5} — travel forward (e.g. to push a cube right ahead of you) or step back.
+  * {"type":"turn","target":"","direction":"left"|"right","amount":15-180} — rotate left or right by 15-180 degrees to scan the room.`;
 
 export interface WorkersAiUsageLike {
   prompt_tokens?: number;
@@ -218,6 +224,15 @@ export const parseAndNormalizeDecisionJson = (
     const a = rawAction as Record<string, unknown>;
     if (a["type"] === "none") {
       normalized["action"] = { type: "none" };
+    } else if (a["type"] === "approach" || a["type"] === "lookAt") {
+      const target = cleanOptionalString(a["target"], 60);
+      if (target) {
+        normalized["action"] = { type: a["type"], target };
+      } else {
+        // Fallback cleanly to a gentle scan turn if the model omitted target.
+        const direction = a["direction"] === "right" ? "right" : "left";
+        normalized["action"] = { type: "turn", direction, degrees: 35 };
+      }
     } else if (a["type"] === "move") {
       const direction = a["direction"] === "backward" ? "backward" : "forward";
       const rawDist = Number(a["distance"] ?? a["amount"]);
@@ -229,8 +244,8 @@ export const parseAndNormalizeDecisionJson = (
       const direction = a["direction"] === "right" ? "right" : "left";
       const rawDeg = Number(a["degrees"] ?? a["amount"]);
       const degrees = Number.isFinite(rawDeg)
-        ? Math.max(1, Math.min(45, Math.round(rawDeg)))
-        : 25;
+        ? Math.max(1, Math.min(180, Math.round(rawDeg)))
+        : 45;
       normalized["action"] = { type: "turn", direction, degrees };
     } else {
       normalized["action"] = rawAction;

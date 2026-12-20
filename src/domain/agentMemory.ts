@@ -53,6 +53,12 @@ const foldEvictedAction = (
   if (!action || action.type === "none") {
     return { ...state, evictedIdle: state.evictedIdle + 1 };
   }
+  if (action.type === "approach") {
+    return { ...state, evictedMovesForward: state.evictedMovesForward + 1 };
+  }
+  if (action.type === "lookAt") {
+    return { ...state, evictedTurnsLeft: state.evictedTurnsLeft + 1 };
+  }
   if (action.type === "move") {
     return action.direction === "forward"
       ? { ...state, evictedMovesForward: state.evictedMovesForward + 1 }

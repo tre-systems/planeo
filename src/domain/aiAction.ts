@@ -10,7 +10,17 @@ const MoveActionSchema = z.object({
 const TurnActionSchema = z.object({
   type: z.literal("turn"),
   direction: z.enum(["left", "right"]),
-  degrees: z.number().min(1).max(45),
+  degrees: z.number().min(1).max(180),
+});
+
+const LookAtActionSchema = z.object({
+  type: z.literal("lookAt"),
+  target: z.string().min(1).max(60),
+});
+
+const ApproachActionSchema = z.object({
+  type: z.literal("approach"),
+  target: z.string().min(1).max(60),
 });
 
 const NoActionSchema = z.object({
@@ -22,6 +32,8 @@ export const AIActionSchema = z
   .discriminatedUnion("type", [
     MoveActionSchema,
     TurnActionSchema,
+    LookAtActionSchema,
+    ApproachActionSchema,
     NoActionSchema,
   ])
   .nullable();

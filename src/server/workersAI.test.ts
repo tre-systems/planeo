@@ -44,13 +44,41 @@ describe("workersAI helpers", () => {
     ).toBeUndefined();
   });
 
-  it("parses and normalizes Gemma 4 JSON quirks including currentGoal", () => {
+  it("parses and normalizes Gemma 4 JSON quirks including currentGoal, approach, and lookAt", () => {
     const fenced =
-      '```json\n{"chatMessage": "null", "memoryNote": "Saw Starry Night on cube", "currentGoal": "Inspect the North Obelisk", "action": {"type": "turn", "direction": "right", "degrees": 90}}\n```';
+      '```json\n{"chatMessage": "null", "memoryNote": "Saw Starry Night on cube", "currentGoal": "Inspect the North Obelisk", "action": {"type": "turn", "target": "", "direction": "right", "degrees": 240}}\n```';
     expect(parseAndNormalizeDecisionJson(fenced)).toEqual({
       memoryNote: "Saw Starry Night on cube",
       currentGoal: "Inspect the North Obelisk",
-      action: { type: "turn", direction: "right", degrees: 45 },
+      action: { type: "turn", direction: "right", degrees: 180 },
+    });
+
+    const approachAction = JSON.stringify({
+      chatMessage: "Heading over to check the East Archway.",
+      memoryNote: "Violet archway to the east.",
+      currentGoal: "Inspect the East Archway",
+      action: {
+        type: "approach",
+        target: "East Archway",
+        direction: "forward",
+        amount: 1,
+      },
+    });
+    expect(parseAndNormalizeDecisionJson(approachAction)).toEqual({
+      chatMessage: "Heading over to check the East Archway.",
+      memoryNote: "Violet archway to the east.",
+      currentGoal: "Inspect the East Archway",
+      action: { type: "approach", target: "East Archway" },
+    });
+
+    const lookAtEmptyTargetFallback = JSON.stringify({
+      chatMessage: "",
+      memoryNote: "",
+      currentGoal: "",
+      action: { type: "lookAt", target: "", direction: "right", amount: 1 },
+    });
+    expect(parseAndNormalizeDecisionJson(lookAtEmptyTargetFallback)).toEqual({
+      action: { type: "turn", direction: "right", degrees: 35 },
     });
 
     const moveOutOfRange = JSON.stringify({
@@ -68,13 +96,13 @@ describe("workersAI helpers", () => {
       chatMessage: "Turning toward the bright blue cube.",
       memoryNote: "Blue cube near the grid edge.",
       currentGoal: "Push blue cube to Central Plinth",
-      action: { type: "turn", direction: "right", amount: 30 },
+      action: { type: "turn", direction: "right", amount: 110 },
     });
     expect(parseAndNormalizeDecisionJson(amountAction)).toEqual({
       chatMessage: "Turning toward the bright blue cube.",
       memoryNote: "Blue cube near the grid edge.",
       currentGoal: "Push blue cube to Central Plinth",
-      action: { type: "turn", direction: "right", degrees: 30 },
+      action: { type: "turn", direction: "right", degrees: 110 },
     });
 
     expect(parseAndNormalizeDecisionJson("not json at all")).toBeUndefined();

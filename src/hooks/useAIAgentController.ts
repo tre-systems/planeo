@@ -284,6 +284,12 @@ export const useAIAgentController = (myId: string) => {
                 agentState.lookAt,
                 movementAction,
                 MOVEMENT_DISTANCE_MULTIPLIER,
+                undefined,
+                {
+                  selfId: agentId,
+                  eyes: radarEyes,
+                  boxes: radarBoxes,
+                },
               );
 
             updateAIAgentTarget(agentId, newPosition, newLookAt);

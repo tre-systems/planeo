@@ -15,6 +15,16 @@ describe("AIResponseSchema", () => {
       }).success,
     ).toBe(true);
     expect(
+      AIResponseSchema.safeParse({
+        action: { type: "lookAt", target: "Nova" },
+      }).success,
+    ).toBe(true);
+    expect(
+      AIResponseSchema.safeParse({
+        action: { type: "approach", target: "East Archway" },
+      }).success,
+    ).toBe(true);
+    expect(
       AIResponseSchema.safeParse({ action: { type: "none" } }).success,
     ).toBe(true);
     expect(
@@ -22,7 +32,7 @@ describe("AIResponseSchema", () => {
     ).toBe(true);
   });
 
-  it("clamps turn degrees to 1..45", () => {
+  it("clamps turn degrees to 1..180 and requires non-empty semantic targets", () => {
     expect(
       AIResponseSchema.safeParse({
         action: { type: "turn", direction: "left", degrees: 0 },
@@ -30,7 +40,17 @@ describe("AIResponseSchema", () => {
     ).toBe(false);
     expect(
       AIResponseSchema.safeParse({
-        action: { type: "turn", direction: "left", degrees: 46 },
+        action: { type: "turn", direction: "left", degrees: 180 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AIResponseSchema.safeParse({
+        action: { type: "turn", direction: "left", degrees: 181 },
+      }).success,
+    ).toBe(false);
+    expect(
+      AIResponseSchema.safeParse({
+        action: { type: "approach", target: "" },
       }).success,
     ).toBe(false);
   });

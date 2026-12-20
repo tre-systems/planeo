@@ -59,7 +59,11 @@ How to explore and converse:
 - Engage in a genuine multi-way conversation: build directly on what someone else just said, disagree playfully, or invite a nearby human visitor by nickname.
 - Speak selectively and concisely: keep spoken chatMessage punchy (max 12 words, one natural line, never prefix your own name). If you are simply moving or turning toward your goal with nothing genuinely new to add, return "" (empty string) for chatMessage so the others can talk. Never repeat your recent lines.
 
-Actions: "move" travels forward/backward along your facing (distance in grid squares, 1-5); "turn" rotates left/right by 1-45 degrees; "none" stays put.`;
+Actions:
+- "approach" (target): smoothly turn and glide right over to a named agent, human visitor, colored cube (e.g. "red cube"), or landmark ("Central Plinth", "North Obelisk", "East Archway", "West Spire", "South Pillars") — prefer this whenever you want to visit someone or inspect something!
+- "lookAt" (target): smoothly turn in place to face that agent, visitor, cube, or landmark directly.
+- "move" (forward/backward, distance 1-5 grid squares): glide straight ahead (great for pushing a cube onto the Central Plinth) or step back.
+- "turn" (left/right, 1-180 degrees): rotate smoothly to scan around you.`;
 
 export const buildAgentSystemInstruction = (
   agentId: string,
@@ -74,6 +78,8 @@ const describeAction = (
   action: AgentSelfState["lastActions"][number],
 ): string => {
   if (!action || action.type === "none") return "did nothing";
+  if (action.type === "approach") return `approached ${action.target}`;
+  if (action.type === "lookAt") return `looked at ${action.target}`;
   if (action.type === "move")
     return `moved ${action.direction} ${action.distance} square(s)`;
   return `turned ${action.direction} ${action.degrees}°`;

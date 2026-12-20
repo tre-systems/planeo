@@ -2,11 +2,13 @@ import { Color, ShaderMaterial, Vector3 } from "three";
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
+import { isAIAgentId } from "@/domain/aiAgent";
 import { EyeUpdateType } from "@/domain/event";
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
 import { exposeStoreForDebug } from "@/lib/exposeStore";
 import { getEyeIrisTint } from "@/lib/eyeAppearance";
 
+import { stepEyePosition, stepSphericalGaze } from "./eyeMotion";
 import { computeConversationTargets } from "./eyePairing";
 
 // Render state for one eye. The Vector3/ShaderMaterial fields are class
@@ -20,6 +22,7 @@ export interface EyeState {
   name?: string | undefined;
   position: Vector3;
   targetPosition: Vector3;
+  velocity: Vector3;
   lookAt: Vector3;
   targetLookAt: Vector3;
   opacity: number;
@@ -33,7 +36,11 @@ export const INITIAL_SCALE = 0.01;
 export const TARGET_SCALE = 1.0;
 export const FADE_DURATION = 1.0;
 
-const CONVERSATION_DISTANCE_THRESHOLD = 5;
+// Eyeballs have radius 8 (minimum non-overlapping center distance = 16), so 44
+// units enables natural face-to-face eye contact when two eyeballs gather nearby.
+const CONVERSATION_DISTANCE_THRESHOLD = 44;
+
+const scratchDesiredDir = new Vector3();
 
 type EyesState = {
   managedEyes: Record<string, EyeState>;
@@ -102,6 +109,7 @@ export const useEyesStore = create<EyesState & EyesActions>()(
               name: eyeData.name,
               position: positionVec.clone(),
               targetPosition: positionVec.clone(),
+              velocity: new Vector3(),
               lookAt: lookAtVec.clone(),
               targetLookAt: lookAtVec.clone(),
               opacity: 0,
@@ -136,33 +144,52 @@ export const useEyesStore = create<EyesState & EyesActions>()(
 
     updateEyeAnimations: (delta) =>
       set((state) => {
-        // Scale by delta*60 so the visual speed matches the base factor at
-        // 60 FPS regardless of actual frame rate (same normalization as
-        // boxStore.updateBoxAnimations).
-        const lerpFactor = Math.min(0.05 * delta * 60, 1);
-
         for (const id in state.managedEyes) {
           const eye = state.managedEyes[id];
+          const isAgent = isAIAgentId(eye.id);
 
-          if (!eye.position.equals(eye.targetPosition)) {
-            eye.position.lerp(eye.targetPosition, lerpFactor);
-            eye.position.y = EYE_Y_POSITION;
-          }
+          stepEyePosition(
+            eye.position,
+            eye.targetPosition,
+            eye.velocity,
+            delta,
+            isAgent,
+          );
 
-          // Gaze at the conversational partner's centre, or drop a partner that
-          // is gone or fading out.
-          if (eye.conversationalTargetId) {
+          // Determine desired gaze direction:
+          // - When actively gliding across the floor, look cleanly along the
+          //   intended target heading (targetLookAt - targetPosition) so wide
+          //   approaches never dip behind the eyeball.
+          // - When settled near a conversational partner, gaze toward them.
+          const distToTarget = Math.hypot(
+            eye.targetPosition.x - eye.position.x,
+            eye.targetPosition.z - eye.position.z,
+          );
+          let usedPartner = false;
+          if (eye.conversationalTargetId && distToTarget < 2.5) {
             const targetEye = state.managedEyes[eye.conversationalTargetId];
             if (targetEye && targetEye.status !== "disappearing") {
-              eye.targetLookAt.copy(targetEye.position);
+              scratchDesiredDir.subVectors(targetEye.position, eye.position);
+              usedPartner = scratchDesiredDir.lengthSq() > 1e-4;
             } else {
               eye.conversationalTargetId = undefined;
             }
           }
 
-          if (!eye.lookAt.equals(eye.targetLookAt)) {
-            eye.lookAt.lerp(eye.targetLookAt, lerpFactor);
+          if (!usedPartner) {
+            scratchDesiredDir.subVectors(eye.targetLookAt, eye.targetPosition);
+            if (scratchDesiredDir.lengthSq() < 1e-4) {
+              scratchDesiredDir.subVectors(eye.targetLookAt, eye.position);
+            }
           }
+
+          stepSphericalGaze(
+            eye.position,
+            eye.lookAt,
+            scratchDesiredDir,
+            delta,
+            isAgent,
+          );
 
           if (eye.status === "appearing") {
             eye.opacity += delta / FADE_DURATION;

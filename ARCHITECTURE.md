@@ -426,9 +426,17 @@ the unified tick drives two cadences:
   400 chars built by `domain/agentMemory.ts` and synced to DO SQLite) to the
   Worker's `POST /api/ai/decision` route
   (through [`src/lib/aiClient.ts`](src/lib/aiClient.ts)), then apply the
-  returned action locally — `move` translates along the forward vector by
-  `distance × 10` (clamped inside `ARENA_RADIUS = 120`, gently turning gaze
-  inward at the rim); `turn` rotates the look-at about Y by `degrees`. The new
+  returned action locally — `approach` smoothly turns and glides to a standoff
+  distance in front of any named agent, visitor, colored cube, or landmark;
+  `lookAt` turns in place to gaze directly at that target (including slight
+  vertical pitch toward tall landmarks); `move` translates along the horizontal
+  forward vector by `distance × 10` (clamped inside `ARENA_RADIUS = 120`, gently
+  turning gaze inward at the rim); `turn` rotates the look-at about Y by
+  `1–180°`. On every frame, [`eyeMotion.ts`](src/stores/eyeMotion.ts) and
+  [`Eyes.tsx`](src/components/Eyes.tsx) animate smooth velocity-damped cruise
+  glides, spherical angular gaze turns, buoyant vertical hover, gentle velocity
+  banking, automatic glances toward whoever is speaking or a nearby human
+  visitor, and idle curiosity saccades. The new
   position and updated memory are reported back over WebSockets. A refusal
   (`unauthorized`/`rate-limited`) backs the agent off for 60 s and refreshes
   `/api/ai/status`.
@@ -547,10 +555,11 @@ Zod 4 validates the shared contracts; ordinary objects strip unknown fields and
 validation failures retain the flattened form/field error envelope.
 
 [`src/domain/`](src/domain/) holds the Zod contracts: `aiAction` (the
-`move`/`turn`/`none` action union and the `AIResponse` the vision model must
-return — `turn` is clamped to 1–45°), `message`, `event` (the WebSocket union),
-`box`, `aiAgent` (config parsing + defaults), plus `sceneConstants`
-(`EYE_RADIUS 8`, `EYE_Y_POSITION -11.9`, `ARENA_RADIUS 120`, `PLAYER_ARENA_RADIUS 160`, ground at -20) and `common`
+`approach`/`lookAt`/`move`/`turn`/`none` action union and the `AIResponse` the
+vision model must return — `turn` spans `1–180°`), `message`, `event` (the
+WebSocket union), `box`, `landmarks`, `aiAgent` (config parsing + defaults),
+plus `sceneConstants` (`EYE_RADIUS 8`, `EYE_Y_POSITION -11.9`,
+`ARENA_RADIUS 120`, `PLAYER_ARENA_RADIUS 160`, ground at -20) and `common`
 (`Vec3Schema`).
 
 ## Configuration

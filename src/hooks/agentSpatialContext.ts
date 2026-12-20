@@ -24,7 +24,7 @@ const HEX_COLOR_NAMES: Record<string, string> = {
   "#ff7f00": "amber",
 };
 
-const colorNameFromHex = (hex: string): string =>
+export const colorNameFromHex = (hex: string): string =>
   HEX_COLOR_NAMES[hex.trim().toLowerCase()] ?? "colored";
 
 export const relativeDirectionLabel = (

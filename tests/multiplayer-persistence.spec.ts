@@ -1,24 +1,33 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 
+type Visitor = { context: BrowserContext; page: Page };
+
+const activeVisitors: Visitor[] = [];
+
 // Helper to open a fresh isolated browser context, visit Planeo, optionally
-// enter a nickname, and click Start.
+// enter a nickname, and click Start. Every opened visitor is tracked so
+// `afterEach` always runs clean tab-close teardown even if an assertion fails.
 const openVisitor = async (
   browser: import("@playwright/test").Browser,
   options: { nickname?: string; start?: boolean } = {},
-): Promise<{ context: BrowserContext; page: Page }> => {
+): Promise<Visitor> => {
   const context = await browser.newContext();
   const page = await context.newPage();
+  const visitor: Visitor = { context, page };
+  activeVisitors.push(visitor);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Planeo" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Planeo" })).toBeVisible({
+    timeout: 15_000,
+  });
 
   if (options.nickname) {
     await page.getByLabel(/Nickname/i).fill(options.nickname);
   }
   if (options.start !== false) {
     await page.getByRole("button", { name: /Click to Start/i }).click();
-    await expect(page.locator("canvas")).toBeVisible();
+    await expect(page.locator("canvas")).toBeVisible({ timeout: 20_000 });
   }
-  return { context, page };
+  return visitor;
 };
 
 // Simulates a real user closing a browser tab: `page.close({ runBeforeUnload })`
@@ -26,23 +35,33 @@ const openVisitor = async (
 // `"close"` event (meaning beforeunload/pagehide finished queuing the leave
 // beacon even on a busy software-WebGL frame) plus a brief flush before
 // tearing down the BrowserContext's NetworkContext.
-const closeVisitor = async (visitor: {
-  context: BrowserContext;
-  page: Page;
-}): Promise<void> => {
+const closeVisitor = async (visitor: Visitor): Promise<void> => {
+  const idx = activeVisitors.indexOf(visitor);
+  if (idx !== -1) activeVisitors.splice(idx, 1);
   if (!visitor.page.isClosed()) {
     const closed = visitor.page
-      .waitForEvent("close", { timeout: 5_000 })
+      .waitForEvent("close", { timeout: 8_000 })
       .catch(() => {});
     await visitor.page.close({ runBeforeUnload: true }).catch(() => {});
     await closed;
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   await visitor.context.close().catch(() => {});
 };
 
 test.describe
   .serial("Multi-Viewer Presence, Handoff & World Persistence", () => {
+  // Multi-context 3D WebGL + Rapier WASM tests need >30 s on 2-core CI runners.
+  test.beforeEach(() => {
+    test.slow();
+  });
+
+  test.afterEach(async () => {
+    while (activeVisitors.length > 0) {
+      const next = activeVisitors.shift();
+      if (next) await closeVisitor(next);
+    }
+  });
   test("unstarted StartOverlay tab does not steal Host from an active visitor", async ({
     browser,
   }) => {
@@ -108,7 +127,7 @@ test.describe
             return Number(m?.[1] ?? 0) >= 3;
           },
           undefined,
-          { timeout: 10_000 },
+          { timeout: 20_000 },
         );
       }
 
@@ -126,7 +145,7 @@ test.describe
             return names.every((n) => present.has(n));
           },
           expectedNames,
-          { timeout: 10_000 },
+          { timeout: 20_000 },
         );
       };
 
@@ -180,10 +199,10 @@ test.describe
 
       // Host renders live agent POV thumbnails (which include Layer-1 avatar).
       await expect(host.page.locator('img[alt="View from Orion"]')).toBeVisible(
-        { timeout: 10_000 },
+        { timeout: 20_000 },
       );
       await expect(host.page.locator('img[alt="View from Nova"]')).toBeVisible({
-        timeout: 10_000,
+        timeout: 20_000,
       });
     } finally {
       await closeVisitor(host);

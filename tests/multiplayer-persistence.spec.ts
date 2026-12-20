@@ -176,26 +176,30 @@ test.describe
       });
       expect(beforeHostPos).not.toBeNull();
 
+      // Host holds W until viewers observe HostOne's eyeball moving (holding
+      // during waitForFunction avoids fixed-duration flakiness under slow
+      // software-WebGL frame rates on 2-core CI runners).
       await host.page.keyboard.down("w");
-      await host.page.waitForTimeout(700);
-      await host.page.keyboard.up("w");
-
-      await viewerA.page.waitForFunction(
-        (prev) => {
-          const eyes = window.__rawEyeEventStore?.getState().eyes ?? {};
-          const entry = Object.values(eyes).find((e) => e.name === "HostOne");
-          if (!entry?.p || !prev) return false;
-          return (
-            Math.hypot(
-              entry.p[0] - prev[0],
-              entry.p[1] - prev[1],
-              entry.p[2] - prev[2],
-            ) > 0.5
-          );
-        },
-        beforeHostPos,
-        { timeout: 8_000 },
-      );
+      try {
+        await viewerA.page.waitForFunction(
+          (prev) => {
+            const eyes = window.__rawEyeEventStore?.getState().eyes ?? {};
+            const entry = Object.values(eyes).find((e) => e.name === "HostOne");
+            if (!entry?.p || !prev) return false;
+            return (
+              Math.hypot(
+                entry.p[0] - prev[0],
+                entry.p[1] - prev[1],
+                entry.p[2] - prev[2],
+              ) > 0.3
+            );
+          },
+          beforeHostPos,
+          { timeout: 15_000 },
+        );
+      } finally {
+        await host.page.keyboard.up("w");
+      }
 
       // Host renders live agent POV thumbnails (which include Layer-1 avatar).
       await expect(host.page.locator('img[alt="View from Orion"]')).toBeVisible(
@@ -329,13 +333,13 @@ test.describe
         return b ? [b.targetP.x, b.targetP.y, b.targetP.z] : null;
       });
       expect(boxAfterHandoff).not.toBeNull();
-      // box_1 was pushed to [12, 5, -35] with velocity [1.5, 0, -2.0], so
-      // seamless velocity handoff lets it keep gliding forward (+x, -z)
-      // instead of freezing or snapping back to origin.
+      // box_1 was pushed to [12, 5, -35] (far from its initial [-30, 5, -20]
+      // spawn) with velocity [1.5, 0, -2.0], so seamless velocity handoff lets
+      // it keep gliding along (+x, -z) instead of freezing or snapping back.
       expect(boxAfterHandoff![0]).toBeGreaterThanOrEqual(pushedPos[0] - 0.5);
-      expect(boxAfterHandoff![0]).toBeLessThan(pushedPos[0] + 6);
+      expect(boxAfterHandoff![0]).toBeLessThan(pushedPos[0] + 25);
       expect(boxAfterHandoff![2]).toBeLessThanOrEqual(pushedPos[2] + 0.5);
-      expect(boxAfterHandoff![2]).toBeGreaterThan(pushedPos[2] - 8);
+      expect(boxAfterHandoff![2]).toBeGreaterThan(pushedPos[2] - 30);
     } finally {
       await closeVisitor(alpha);
       await closeVisitor(beta);

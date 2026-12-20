@@ -22,7 +22,17 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
       window.location.reload();
     }
   });
-  registerSW({ immediate: true });
+  registerSW({
+    immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          void registration.update().catch(() => {});
+        }
+      });
+    },
+  });
 }
 
 createRoot(document.getElementById("root")!).render(

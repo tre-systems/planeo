@@ -66,6 +66,9 @@ export const StartOverlay = ({
         </form>
         <div className="start-controls" aria-label="Movement controls">
           <span className="start-control-item">
+            <kbd className="keycap">Drag</kbd> look
+          </span>
+          <span className="start-control-item">
             <kbd className="keycap">W</kbd>
             <kbd className="keycap">S</kbd> move
           </span>

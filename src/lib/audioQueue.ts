@@ -1,14 +1,20 @@
-// Sequential audio playback queue for shared agent voices.
+// Sequential 3D-spatialized audio playback queue for shared agent voices.
 //
 // - Reuses a single persistent HTMLAudioElement unlocked during the Start
 //   overlay click gesture so Chrome, Safari, and mobile browsers allow
 //   subsequent async agent speech without autoplay errors.
-// - Plays one utterance at a time so Orion and Nova never talk over each other,
-//   bounding pending live clips so backgrounded tabs never replay a stale backlog.
+// - Routes playback through a Web Audio HRTF PannerNode (with graceful plain
+//   stereo fallback when Web Audio is unavailable) synced every frame to the
+//   player's camera pose and the currently speaking eyeball's 3D coordinates.
+// - Plays one utterance at a time so Orion, Nova, and Vega never talk over each
+//   other, bounding pending live clips and guarding against stalled elements.
+
+export type Vec3Tuple = readonly [number, number, number];
 
 export interface QueuedAudioItem {
   id: string;
   src: string;
+  speakerId?: string | undefined;
   onStart?: () => void;
   onEnd?: () => void;
   onBlocked?: () => void;
@@ -26,6 +32,12 @@ export interface AudioPlayerAdapter {
   ): Promise<void>;
   stop(): void;
   unlock(): void;
+  updateListenerPose?: (
+    position: Vec3Tuple,
+    forward: Vec3Tuple,
+    up?: Vec3Tuple,
+  ) => void;
+  updateSourcePosition?: (position: Vec3Tuple | null) => void;
 }
 
 const MAX_PENDING_LIVE_ITEMS = 3;
@@ -38,9 +50,27 @@ const MAX_CLIP_PLAYBACK_MS = 45_000;
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
+const setParam = (
+  param: AudioParam | undefined,
+  value: number,
+  now: number,
+): void => {
+  if (!param || !Number.isFinite(value)) return;
+  try {
+    param.setValueAtTime(value, now);
+  } catch {
+    param.value = value;
+  }
+};
+
 const createBrowserAudioAdapter = (): AudioPlayerAdapter => {
   let element: HTMLAudioElement | null = null;
+  let audioCtx: AudioContext | null = null;
+  let panner: PannerNode | null = null;
+  let spatialWired = false;
+  let spatialFailed = false;
   let unlocked = false;
+  let lastListenerPos: Vec3Tuple = [0, 0, 0];
 
   const getElement = (): HTMLAudioElement | null => {
     if (typeof Audio === "undefined") return null;
@@ -51,11 +81,73 @@ const createBrowserAudioAdapter = (): AudioPlayerAdapter => {
     return element;
   };
 
+  // Lazily attach a Web Audio HRTF PannerNode onto the single persistent
+  // HTMLAudioElement inside a user gesture or playback start. Falls back
+  // transparently to standard stereo HTMLAudioElement output if unsupported.
+  const ensureSpatialGraph = (audio: HTMLAudioElement): void => {
+    if (spatialWired || spatialFailed) return;
+    if (typeof window === "undefined") {
+      spatialFailed = true;
+      return;
+    }
+    const Ctx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) {
+      spatialFailed = true;
+      return;
+    }
+    try {
+      const ctx = new Ctx();
+      const source = ctx.createMediaElementSource(audio);
+      const node = ctx.createPanner();
+      node.panningModel = "HRTF";
+      node.distanceModel = "inverse";
+      // Full volume within 35 units and gentle rolloff so voices stay clearly
+      // audible across the 240-unit gallery while panning naturally in 3D.
+      node.refDistance = 35;
+      node.maxDistance = 320;
+      node.rolloffFactor = 0.55;
+      node.coneInnerAngle = 360;
+      node.coneOuterAngle = 360;
+
+      source.connect(node);
+      node.connect(ctx.destination);
+      audioCtx = ctx;
+      panner = node;
+      spatialWired = true;
+    } catch {
+      spatialFailed = true;
+    }
+  };
+
+  const resumeContext = (): void => {
+    if (audioCtx && audioCtx.state === "suspended") {
+      void audioCtx.resume().catch(() => {});
+    }
+  };
+
+  const applyPannerPosition = (pos: Vec3Tuple): void => {
+    if (!audioCtx || !panner) return;
+    const [x, y, z] = pos;
+    const now = audioCtx.currentTime;
+    if ("positionX" in panner && panner.positionX) {
+      setParam(panner.positionX, x, now);
+      setParam(panner.positionY, y, now);
+      setParam(panner.positionZ, z, now);
+    } else if (typeof panner.setPosition === "function") {
+      panner.setPosition(x, y, z);
+    }
+  };
+
   return {
     unlock() {
-      if (unlocked) return;
       const audio = getElement();
       if (!audio) return;
+      ensureSpatialGraph(audio);
+      resumeContext();
+      if (unlocked) return;
       unlocked = true;
       audio.src = SILENT_WAV_DATA_URI;
       audio.volume = 0;
@@ -83,6 +175,8 @@ const createBrowserAudioAdapter = (): AudioPlayerAdapter => {
     async play(src, handlers) {
       const audio = getElement();
       if (!audio) throw new Error("Audio unavailable");
+      ensureSpatialGraph(audio);
+      resumeContext();
       audio.onended = null;
       audio.onerror = null;
       audio.pause();
@@ -104,6 +198,36 @@ const createBrowserAudioAdapter = (): AudioPlayerAdapter => {
       } catch {
         // Ignore load() errors in jsdom / headless environments.
       }
+    },
+
+    updateListenerPose(position, forward, up = [0, 1, 0]) {
+      lastListenerPos = position;
+      if (!audioCtx || audioCtx.state !== "running") return;
+      const listener = audioCtx.listener;
+      const now = audioCtx.currentTime;
+      const [px, py, pz] = position;
+      const [fx, fy, fz] = forward;
+      const [ux, uy, uz] = up;
+
+      if ("positionX" in listener && listener.positionX) {
+        setParam(listener.positionX, px, now);
+        setParam(listener.positionY, py, now);
+        setParam(listener.positionZ, pz, now);
+        setParam(listener.forwardX, fx, now);
+        setParam(listener.forwardY, fy, now);
+        setParam(listener.forwardZ, fz, now);
+        setParam(listener.upX, ux, now);
+        setParam(listener.upY, uy, now);
+        setParam(listener.upZ, uz, now);
+      } else {
+        listener.setPosition?.(px, py, pz);
+        listener.setOrientation?.(fx, fy, fz, ux, uy, uz);
+      }
+    },
+
+    updateSourcePosition(position) {
+      // Null position centers audio directly on the listener (full stereo).
+      applyPannerPosition(position ?? lastListenerPos);
     },
   };
 };
@@ -133,6 +257,18 @@ export class AudioPlaybackQueue {
 
   unlock(): void {
     this.adapter.unlock();
+  }
+
+  updateListenerPose(
+    position: Vec3Tuple,
+    forward: Vec3Tuple,
+    up?: Vec3Tuple,
+  ): void {
+    this.adapter.updateListenerPose?.(position, forward, up);
+  }
+
+  updateSourcePosition(position: Vec3Tuple | null): void {
+    this.adapter.updateSourcePosition?.(position);
   }
 
   enqueue(item: QueuedAudioItem): void {
@@ -191,6 +327,10 @@ export class AudioPlaybackQueue {
 
   getActiveId(): string | null {
     return this.active?.id ?? null;
+  }
+
+  getActiveSpeakerId(): string | null {
+    return this.active?.speakerId ?? null;
   }
 
   private pump(): void {

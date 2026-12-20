@@ -18,6 +18,8 @@ const createFakeAdapter = () => {
       if (shouldReject) throw new Error("NotAllowedError");
       activeHandlers = handlers;
     }),
+    updateListenerPose: vi.fn(),
+    updateSourcePosition: vi.fn(),
   };
 
   return {
@@ -150,5 +152,33 @@ describe("AudioPlaybackQueue", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("tracks the active speakerId and forwards 3D spatial pose updates", async () => {
+    const fake = createFakeAdapter();
+    const queue = new AudioPlaybackQueue(fake.adapter);
+
+    queue.enqueue({ id: "m1", src: "blob:m1", speakerId: "ai-agent-1" });
+    queue.enqueue({ id: "m2", src: "blob:m2", speakerId: "ai-agent-3" });
+    await Promise.resolve();
+
+    expect(queue.getActiveSpeakerId()).toBe("ai-agent-1");
+    queue.updateListenerPose([10, -11.9, 40], [0, 0, -1]);
+    queue.updateSourcePosition([24, -11.9, 14]);
+    expect(fake.adapter.updateListenerPose).toHaveBeenCalledWith(
+      [10, -11.9, 40],
+      [0, 0, -1],
+      undefined,
+    );
+    expect(fake.adapter.updateSourcePosition).toHaveBeenCalledWith([
+      24, -11.9, 14,
+    ]);
+
+    fake.finishCurrent();
+    await Promise.resolve();
+    expect(queue.getActiveSpeakerId()).toBe("ai-agent-3");
+
+    fake.finishCurrent();
+    expect(queue.getActiveSpeakerId()).toBeNull();
   });
 });

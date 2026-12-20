@@ -159,6 +159,9 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
 
       <div className="controls-pill" aria-hidden="true">
         <span>
+          <kbd className="keycap">Drag</kbd> look
+        </span>
+        <span>
           <kbd className="keycap">W</kbd>/<kbd className="keycap">S</kbd> move
         </span>
         <span>

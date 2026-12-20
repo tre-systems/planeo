@@ -34,6 +34,46 @@ test.describe("Visual Snapshots", () => {
     ).toBeVisible();
     await expect(page.locator(".touch-controls")).toBeHidden();
 
+    // Dragging across the 3D canvas rotates the camera smoothly (drag right then back to center).
+    const box = await page.locator("canvas").boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(
+      box!.x + box!.width * 0.5,
+      box!.y + box!.height * 0.5,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      box!.x + box!.width * 0.38,
+      box!.y + box!.height * 0.5,
+      { steps: 5 },
+    );
+    await page.mouse.move(
+      box!.x + box!.width * 0.5,
+      box!.y + box!.height * 0.5,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+
+    // A live AI message while chat is collapsed shows the live captions pill
+    // (and clicking it opens Shared Chat).
+    const liveCaptionText = `Vega live caption check ${Date.now()}`;
+    const postRes = await page.request.post("/api/events", {
+      data: {
+        type: "chatMessage",
+        id: crypto.randomUUID(),
+        userId: "ai-agent-3",
+        name: "Vega",
+        text: liveCaptionText,
+        timestamp: Date.now(),
+      },
+    });
+    expect(postRes.ok()).toBeTruthy();
+    const captionPill = page.locator(".live-captions-pill");
+    await expect(captionPill).toBeVisible({ timeout: 8_000 });
+    await expect(captionPill).toContainText("Vega");
+    await expect(captionPill).toContainText(liveCaptionText);
+
     // Diagnostic artifact only — test-results/ is gitignored. (The committed
     // screenshots/ folder holds the README image; tests must not rewrite it.)
     await page.screenshot({
@@ -41,10 +81,12 @@ test.describe("Visual Snapshots", () => {
       fullPage: true,
     });
 
-    await page.getByRole("button", { name: /Open chat/i }).click();
+    // Clicking the live captions pill opens the Shared Chat drawer directly.
+    await captionPill.click();
     await expect(
       page.getByRole("heading", { name: "Shared Chat" }),
     ).toBeVisible();
+    await expect(captionPill).toBeHidden();
     await page.screenshot({
       path: "test-results/loaded-chat-desktop.png",
       fullPage: true,

@@ -26,16 +26,7 @@ is already a tracked, deliberate quirk. The patterns the code follows are in
 
 ## Outstanding work
 
-Forward-looking roadmap across audiovisual presence and world richness:
-
-### Phase 3 — Audio & Visual Presence
-
-- **3D spatialized voices.** Route agent MP3 playback through Web Audio
-  `PannerNode` tied to each speaking eyeball's 3D world position.
-- **Speaking halo & live captions.** Subtle emissive pulse on whichever eyeball
-  is currently speaking plus a minimal subtitle line when chat is collapsed.
-- **Pointer-drag look.** Canvas drag-to-look alongside keyboard and touch
-  controls.
+Forward-looking roadmap for world richness and accounts:
 
 ### Phase 4 — Richer World & Accounts
 

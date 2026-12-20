@@ -5,6 +5,7 @@ import { Vector3, Euler, Quaternion, Matrix4 } from "three";
 import { useShallow } from "zustand/react/shallow";
 
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
+import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEyesStore, ManagedEye } from "@/stores/eyesStore";
 
 import { Eye } from "./Eye";
@@ -26,6 +27,9 @@ export const Eyes = () => {
   );
 
   const managedEyes = useEyesStore(useShallow((s) => s.managedEyes));
+  const activeSpeakerId = useCommunicationStore(
+    (s) => s.activeSpeech?.speakerId ?? null,
+  );
 
   useEffect(() => {
     const currentKeys = Object.keys(refs.current);
@@ -117,7 +121,14 @@ export const Eyes = () => {
         // Render can run before the ref-creating effect; skip this frame's eye.
         if (!rigidBodyRef) return null;
 
-        return <Eye key={eye.id} eye={eye} rigidBodyRef={rigidBodyRef} />;
+        return (
+          <Eye
+            key={eye.id}
+            eye={eye}
+            rigidBodyRef={rigidBodyRef}
+            isSpeaking={activeSpeakerId === eye.id}
+          />
+        );
       })}
     </>
   );

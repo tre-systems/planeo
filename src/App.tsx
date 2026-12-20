@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AiAccessModal } from "@/components/AiAccessModal";
 import { ChatToggleButton } from "@/components/ChatToggleButton";
 import { ChatWindow } from "@/components/ChatWindow";
+import { LiveCaptions } from "@/components/LiveCaptions";
 import Scene from "@/components/Scene";
 import { useAiChat } from "@/hooks/useAiChat";
 import { useEyesDataSynchronizer } from "@/hooks/useEyesDataSynchronizer";
@@ -87,6 +88,7 @@ const HomePage = () => {
           onStart={handleStart}
         />
       </main>
+      {isStarted && !isChatVisible && <LiveCaptions />}
       {isStarted && <ChatToggleButton />}
       {/* Kept mounted while hidden so ChatMessage's TTS playback effects keep
           firing while the drawer is collapsed. */}

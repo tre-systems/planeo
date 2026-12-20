@@ -55,6 +55,10 @@ const scratchDirection = new Vector3();
 const scratchRight = new Vector3();
 const WORLD_UP = new Vector3(0, 1, 0);
 
+const DRAG_YAW_SENSITIVITY = 0.0045;
+const DRAG_YAW_STEP_CLAMP = 0.35;
+const DRAG_YAW_SMOOTHING = 0.45;
+
 const CanvasContent = ({
   myId,
   myName,
@@ -64,7 +68,7 @@ const CanvasContent = ({
   myName: string;
   keyboard: React.RefObject<Record<string, boolean>>;
 }) => {
-  const { camera } = useThree();
+  const { camera, gl } = useThree();
   useEyePositionReporting(myId, myName, camera);
   const isChatInputFocused = useCommunicationStore((s) => s.isChatInputFocused);
 
@@ -72,6 +76,7 @@ const CanvasContent = ({
   const currentVelocity = useRef(new Vector3());
   const targetRotation = useRef(0);
   const currentRotationSpeed = useRef(0);
+  const pendingDragYaw = useRef(0);
 
   const moveSpeed = 12.0;
   const rotationSpeedFactor = 0.5;
@@ -84,6 +89,63 @@ const CanvasContent = ({
     camera.position.y = EYE_Y_POSITION;
     camera.rotation.set(0, camera.rotation.y, 0, "YXZ");
   }, [camera]);
+
+  // Smooth pointer-drag look directly on the WebGL canvas (mouse + touch),
+  // ignoring HUD controls since overlays live outside the <canvas> element.
+  useEffect(() => {
+    const dom = gl.domElement;
+    let activePointerId: number | null = null;
+    let lastX = 0;
+
+    const prevCursor = dom.style.cursor;
+    const prevTouchAction = dom.style.touchAction;
+    dom.style.cursor = "grab";
+    dom.style.touchAction = "none";
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      activePointerId = event.pointerId;
+      lastX = event.clientX;
+      dom.setPointerCapture?.(event.pointerId);
+      dom.style.cursor = "grabbing";
+      useAiControlStore.getState().recordActivity();
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      const dx = event.clientX - lastX;
+      lastX = event.clientX;
+      if (dx === 0) return;
+      const clamped = Math.max(
+        -DRAG_YAW_STEP_CLAMP,
+        Math.min(DRAG_YAW_STEP_CLAMP, dx * DRAG_YAW_SENSITIVITY),
+      );
+      pendingDragYaw.current += clamped;
+      useAiControlStore.getState().recordActivity();
+    };
+
+    const endDrag = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      activePointerId = null;
+      dom.style.cursor = "grab";
+    };
+
+    dom.addEventListener("pointerdown", onPointerDown);
+    dom.addEventListener("pointermove", onPointerMove);
+    dom.addEventListener("pointerup", endDrag);
+    dom.addEventListener("pointercancel", endDrag);
+    dom.addEventListener("lostpointercapture", endDrag);
+
+    return () => {
+      dom.removeEventListener("pointerdown", onPointerDown);
+      dom.removeEventListener("pointermove", onPointerMove);
+      dom.removeEventListener("pointerup", endDrag);
+      dom.removeEventListener("pointercancel", endDrag);
+      dom.removeEventListener("lostpointercapture", endDrag);
+      dom.style.cursor = prevCursor;
+      dom.style.touchAction = prevTouchAction;
+    };
+  }, [gl]);
 
   useFrame((_, delta) => {
     const direction = scratchDirection;
@@ -165,6 +227,19 @@ const CanvasContent = ({
       camera.rotation.y += currentRotationSpeed.current * clampedDelta;
       camera.rotation.x = 0;
       camera.rotation.z = 0;
+    }
+
+    if (Math.abs(pendingDragYaw.current) > 0.0005) {
+      const step = pendingDragYaw.current * DRAG_YAW_SMOOTHING;
+      camera.rotation.y += step;
+      camera.rotation.x = 0;
+      camera.rotation.z = 0;
+      pendingDragYaw.current -= step;
+    } else if (pendingDragYaw.current !== 0) {
+      camera.rotation.y += pendingDragYaw.current;
+      camera.rotation.x = 0;
+      camera.rotation.z = 0;
+      pendingDragYaw.current = 0;
     }
 
     if (camera.position.y !== EYE_Y_POSITION) {

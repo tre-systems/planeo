@@ -294,10 +294,12 @@ camera, while enabled on Orion and Nova's POV `PerspectiveCamera`s so AI agents
 can see the Host visitor too — backed by a kinematic `BallCollider` so the Host
 can physically bump cubes just like Viewers do.
 
-`CanvasContent` owns the human's first-person camera: WASD/QE/arrow-key controls
-(no mouse-look), integrated each frame with lerped velocity (`moveSpeed = 12`,
+`CanvasContent` owns the human's first-person camera: smooth pointer-drag look
+directly on the WebGL canvas (mouse and touch) plus WASD/QE/arrow-key controls,
+integrated each frame with lerped velocity (`moveSpeed = 12`,
 `acceleration = 0.05`, `dampingFactor = 0.9`, `rotationSpeedFactor = 0.5`).
-Rotation is yaw-only and the camera's Y is locked to `EYE_Y_POSITION` (-11.9).
+Rotation is yaw-only and the camera's Y is locked to `EYE_Y_POSITION` (-11.9),
+clamped radially within `PLAYER_ARENA_RADIUS` (160).
 
 ## Real-time layer (Hibernatable WebSockets)
 
@@ -500,17 +502,24 @@ behind `GET /api/tts/:messageId` ([`src/server/routes.ts`](src/server/routes.ts)
   (`7,500` combined Neurons/24h, plus `100`/hr and `200`/24h TTS clip caps),
   keeping total Workers AI spend strictly inside the 10,000 free Neurons/day
   allowance.
-- **Sequential playback & controls:** Clicking `Click to Start` primes a shared
-  `HTMLAudioElement` via [`audioQueue.ts`](src/lib/audioQueue.ts), and
+- **3D spatialized playback, speaking halo & live captions:** Clicking
+  `Click to Start` primes a shared `HTMLAudioElement` wired into a Web Audio
+  HRTF `PannerNode` via [`audioQueue.ts`](src/lib/audioQueue.ts) (with plain
+  stereo fallback), updated every frame inside `SimulationTick` to match the
+  player camera's listener pose and the active speaker eyeball's 3D position.
   [`ChatMessage.tsx`](src/components/ChatMessage.tsx) automatically fetches and
-  queues live AI agent utterances (skipping historical messages from before
-  Start) so Orion, Nova, and Vega speak sequentially without overlapping. Each message
-  caches its decoded MP3 blob locally for instant Replay, exposes playback
-  status/controls (`Voice`, `Stop`, `▶ Play`, `↻ Replay`), and syncs with the
-  one-click `Voice On` / `Muted` toggle in both `WorldStatusBar` and `ChatWindow`.
-  Human visitor messages stay text-only unless manually clicked, using free
-  browser `window.speechSynthesis`. Disabled when build-time `VITE_TTS_ENABLED`
-  or server `TTS_ENABLED` is `"false"`.
+  queues live AI agent utterances (skipping historical replays) so Orion, Nova,
+  and Vega speak sequentially without overlapping, while updating
+  `communicationStore.activeSpeech` to light up a pulsing 3D halo in
+  [`Eye.tsx`](src/components/Eye.tsx) and a clickable bottom-center subtitle
+  pill in [`LiveCaptions.tsx`](src/components/LiveCaptions.tsx) whenever chat is
+  collapsed (including muted sessions). Each message caches its decoded MP3 blob
+  locally for instant Replay, exposes playback status/controls (`Voice`, `Stop`,
+  `▶ Play`, `↻ Replay`), and syncs with the one-click `Voice On` / `Muted`
+  toggle in both `WorldStatusBar` and `ChatWindow`. Human visitor messages stay
+  text-only unless manually clicked, using free browser `window.speechSynthesis`.
+  Disabled when build-time `VITE_TTS_ENABLED` or server `TTS_ENABLED` is
+  `"false"`.
 
 ## State (Zustand stores)
 

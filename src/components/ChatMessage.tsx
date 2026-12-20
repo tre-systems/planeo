@@ -54,6 +54,9 @@ export const ChatMessage = ({
   const objectUrlRef = useRef<string | null>(null);
   const usingBrowserSpeechRef = useRef(false);
   const didAutoAttemptRef = useRef(false);
+  const silentCaptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const mountedRef = useRef(true);
   const isSpeechMuted = useCommunicationStore((s) => s.isSpeechMuted);
   const liveReceivedAt = useCommunicationStore(
@@ -67,12 +70,34 @@ export const ChatMessage = ({
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>("idle");
   const speakerName = senderDisplayName(message);
 
+  const showSilentCaption = useCallback(() => {
+    if (silentCaptionTimerRef.current) {
+      clearTimeout(silentCaptionTimerRef.current);
+    }
+    useCommunicationStore.getState().setActiveSpeech({
+      messageId: message.id,
+      speakerId: message.userId,
+      speakerName,
+      text: message.text,
+      audible: false,
+    });
+    silentCaptionTimerRef.current = setTimeout(() => {
+      silentCaptionTimerRef.current = null;
+      useCommunicationStore.getState().clearActiveSpeech(message.id);
+    }, 5_500);
+  }, [message.id, message.text, message.userId, speakerName]);
+
   const stopAudio = useCallback(() => {
     audioQueue.stop(message.id);
+    if (silentCaptionTimerRef.current) {
+      clearTimeout(silentCaptionTimerRef.current);
+      silentCaptionTimerRef.current = null;
+    }
     if (usingBrowserSpeechRef.current && supportsBrowserSpeech()) {
       window.speechSynthesis.cancel();
       usingBrowserSpeechRef.current = false;
     }
+    useCommunicationStore.getState().clearActiveSpeech(message.id);
   }, [message.id]);
 
   const playBrowserFallback = useCallback((): boolean => {
@@ -84,14 +109,24 @@ export const ChatMessage = ({
     usingBrowserSpeechRef.current = true;
 
     utterance.onstart = () => {
-      if (mountedRef.current) setSpeechStatus("playing");
+      if (!mountedRef.current) return;
+      setSpeechStatus("playing");
+      useCommunicationStore.getState().setActiveSpeech({
+        messageId: message.id,
+        speakerId: message.userId,
+        speakerName,
+        text: message.text,
+        audible: true,
+      });
     };
     utterance.onend = () => {
       usingBrowserSpeechRef.current = false;
+      useCommunicationStore.getState().clearActiveSpeech(message.id);
       if (mountedRef.current) setSpeechStatus("played");
     };
     utterance.onerror = () => {
       usingBrowserSpeechRef.current = false;
+      useCommunicationStore.getState().clearActiveSpeech(message.id);
       if (mountedRef.current) setSpeechStatus("blocked");
     };
 
@@ -103,26 +138,42 @@ export const ChatMessage = ({
       usingBrowserSpeechRef.current = false;
       return false;
     }
-  }, [message.text, message.userId]);
+  }, [message.id, message.text, message.userId, speakerName]);
 
   const playQueuedSrc = useCallback(
     (src: string, immediate: boolean) => {
       const item = {
         id: message.id,
         src,
+        speakerId: message.userId,
         onStart: () => {
+          if (silentCaptionTimerRef.current) {
+            clearTimeout(silentCaptionTimerRef.current);
+            silentCaptionTimerRef.current = null;
+          }
+          useCommunicationStore.getState().setActiveSpeech({
+            messageId: message.id,
+            speakerId: message.userId,
+            speakerName,
+            text: message.text,
+            audible: true,
+          });
           if (mountedRef.current) setSpeechStatus("playing");
         },
         onEnd: () => {
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
           if (mountedRef.current) setSpeechStatus("played");
         },
         onBlocked: () => {
+          showSilentCaption();
           if (mountedRef.current) setSpeechStatus("blocked");
         },
         onError: () => {
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
           if (mountedRef.current) setSpeechStatus("error");
         },
         onCancelled: () => {
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
           if (mountedRef.current) {
             setSpeechStatus((prev) => (prev === "playing" ? "played" : "idle"));
           }
@@ -134,7 +185,7 @@ export const ChatMessage = ({
         audioQueue.enqueue(item);
       }
     },
-    [message.id],
+    [message.id, message.text, message.userId, showSilentCaption, speakerName],
   );
 
   const synthesizeAndPlay = useCallback(
@@ -159,6 +210,7 @@ export const ChatMessage = ({
         if (isManual) {
           if (!playBrowserFallback()) setSpeechStatus("error");
         } else {
+          showSilentCaption();
           setSpeechStatus("idle");
         }
         return;
@@ -178,7 +230,8 @@ export const ChatMessage = ({
             if (!playBrowserFallback()) setSpeechStatus("error");
           } else {
             // Stay quietly idle on automatic playback if daily free cap is
-            // reached or offline locally, instead of playing robotic voices.
+            // reached or offline locally, while still showing a live caption.
+            showSilentCaption();
             setSpeechStatus("idle");
           }
           return;
@@ -201,12 +254,19 @@ export const ChatMessage = ({
           if (isManual) {
             if (!playBrowserFallback()) setSpeechStatus("error");
           } else {
+            showSilentCaption();
             setSpeechStatus("idle");
           }
         }
       }
     },
-    [isAgent, message.id, playBrowserFallback, playQueuedSrc],
+    [
+      isAgent,
+      message.id,
+      playBrowserFallback,
+      playQueuedSrc,
+      showSilentCaption,
+    ],
   );
 
   useEffect(() => {
@@ -230,8 +290,8 @@ export const ChatMessage = ({
 
   // Auto-play live AI agent messages by default once the user has clicked Start
   // and AI status has loaded. Uses local receipt timestamps so client-vs-server
-  // clock skew can never silence live agent voices; historical replays stay
-  // silent until manually clicked.
+  // clock skew can never silence live agent voices; muted sessions still flash
+  // a live caption + speaking halo for newly arriving agent lines.
   useEffect(() => {
     if (
       !canSpeak ||
@@ -239,13 +299,16 @@ export const ChatMessage = ({
       !isStarted ||
       startedAt === null ||
       !statusLoaded ||
-      isSpeechMuted ||
       didAutoAttemptRef.current
     ) {
       return;
     }
     didAutoAttemptRef.current = true;
     if (liveReceivedAt === undefined || liveReceivedAt < startedAt - 1500) {
+      return;
+    }
+    if (isSpeechMuted) {
+      showSilentCaption();
       return;
     }
     void synthesizeAndPlay(false);
@@ -255,6 +318,7 @@ export const ChatMessage = ({
     isSpeechMuted,
     isStarted,
     liveReceivedAt,
+    showSilentCaption,
     startedAt,
     statusLoaded,
     synthesizeAndPlay,

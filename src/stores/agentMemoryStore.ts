@@ -10,6 +10,7 @@ import {
   type AgentMemoryState,
 } from "@/domain/agentMemory";
 import type { AIAction } from "@/domain/aiAction";
+import { exposeStoreForDebug } from "@/lib/exposeStore";
 
 interface AgentMemoryStoreState {
   memories: Record<string, AgentMemoryState>;
@@ -18,7 +19,8 @@ interface AgentMemoryStoreState {
     action: AIAction,
     position: readonly [number, number],
     memoryNote?: string | undefined,
-  ) => void;
+  ) => AgentMemoryState;
+  hydrateAgentMemory: (agentId: string, memory: AgentMemoryState) => void;
   getSelfMemory: (agentId: string) => {
     lastActions: AIAction[];
     memorySummary?: string | undefined;
@@ -30,16 +32,34 @@ export const useAgentMemoryStore = create<AgentMemoryStoreState>()(
   (set, get) => ({
     memories: {},
     recordDecision: (agentId, action, position, memoryNote) => {
+      const updated = recordAgentDecision(get().memories[agentId], {
+        action,
+        position,
+        memoryNote,
+      });
       set((state) => ({
         memories: {
           ...state.memories,
-          [agentId]: recordAgentDecision(state.memories[agentId], {
-            action,
-            position,
-            memoryNote,
-          }),
+          [agentId]: updated,
         },
       }));
+      return updated;
+    },
+    hydrateAgentMemory: (agentId, memory) => {
+      set((state) => {
+        const current = state.memories[agentId];
+        // Ignore older snapshots out of order, while accepting equal/newer
+        // persisted state from EventHub on join or Host handoff.
+        if (current && current.totalDecisions > memory.totalDecisions) {
+          return state;
+        }
+        return {
+          memories: {
+            ...state.memories,
+            [agentId]: memory,
+          },
+        };
+      });
     },
     getSelfMemory: (agentId) => {
       const mem = get().memories[agentId];
@@ -52,3 +72,5 @@ export const useAgentMemoryStore = create<AgentMemoryStoreState>()(
     reset: () => set({ memories: {} }),
   }),
 );
+
+exposeStoreForDebug("__agentMemoryStore", useAgentMemoryStore);

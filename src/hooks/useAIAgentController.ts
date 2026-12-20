@@ -14,7 +14,6 @@ import {
 } from "@/domain/realtimeConstants";
 import { EYE_Y_POSITION, LOCAL_AVATAR_LAYER } from "@/domain/sceneConstants";
 import { fetchAiStatus, generateAiActionAndChat } from "@/lib/aiClient";
-import { postWorldEvent } from "@/lib/eventEgress";
 import { log } from "@/lib/log";
 import { roundArray } from "@/lib/utils";
 import { useAgentMemoryStore } from "@/stores/agentMemoryStore";
@@ -214,8 +213,9 @@ export const useAIAgentController = (myId: string) => {
         const movementAction: AIAction = decision.value.action;
 
         // Fold the decision (including "none") and optional note into the
-        // agent's rolling long-term memory.
-        useAgentMemoryStore
+        // agent's rolling long-term memory, and sync to EventHub SQLite so
+        // memory persists across Host handoffs and empty rooms.
+        const updatedMemory = useAgentMemoryStore
           .getState()
           .recordDecision(
             agentId,
@@ -223,6 +223,7 @@ export const useAIAgentController = (myId: string) => {
             roundedPos,
             decision.value.memoryNote,
           );
+        useEventStore.getState().sendAgentMemory(agentId, updatedMemory);
 
         if (movementAction && movementAction.type !== "none") {
           log.debug("ai.controller", "Executing movement", {
@@ -269,12 +270,7 @@ export const useAIAgentController = (myId: string) => {
                 },
               );
             } else {
-              postWorldEvent(parsedPayload.data, (err) =>
-                log.error("ai.controller", "Fallback eyeUpdate fetch failed", {
-                  agentId,
-                  error: String(err),
-                }),
-              );
+              useEventStore.getState().sendEyeUpdate(parsedPayload.data);
             }
           }
         }

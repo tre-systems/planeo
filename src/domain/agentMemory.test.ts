@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   ACTION_MEMORY_LENGTH,
+  AgentMemoryStateSchema,
   MEMORY_SUMMARY_MAX_CHARS,
+  createEmptyAgentMemory,
   formatAgentMemorySummary,
   recordAgentDecision,
 } from "./agentMemory";
@@ -74,5 +76,22 @@ describe("agentMemory", () => {
 
   it("returns undefined for empty memory", () => {
     expect(formatAgentMemorySummary(undefined)).toBeUndefined();
+  });
+
+  it("round-trips cleanly through JSON and AgentMemoryStateSchema", () => {
+    const emptyRoundTrip = AgentMemoryStateSchema.parse(
+      JSON.parse(JSON.stringify(createEmptyAgentMemory())),
+    );
+    expect(emptyRoundTrip).toEqual(createEmptyAgentMemory());
+
+    const populated = recordAgentDecision(undefined, {
+      action: { type: "move", direction: "forward", distance: 3 },
+      position: [12, -24],
+      memoryNote: "Spotted Van Gogh painting on blue cube",
+    });
+    const parsed = AgentMemoryStateSchema.parse(
+      JSON.parse(JSON.stringify(populated)),
+    );
+    expect(parsed).toEqual(populated);
   });
 });

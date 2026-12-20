@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
+import type { AgentMemoryState } from "@/domain/agentMemory";
 import { getAIAgents, setAIAgents } from "@/domain/aiAgent";
 import {
   BoxUpdatePayloadSchema,
@@ -9,48 +10,65 @@ import {
 import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import type { AIAgent } from "@/domain/config";
 import {
-  EventSchema,
-  ChatMessageEventType,
   ChatMessageEventSchema,
+  EventSchema,
+  ValidatedEyeUpdatePayloadSchema,
+  type AgentMemoryEventType,
+  type ChatMessageEventType,
+  type EyeUpdateType,
+  type HostStatusEventType,
 } from "@/domain/event";
-import { postWorldEventChecked } from "@/lib/eventEgress";
 import { exposeStoreForDebug } from "@/lib/exposeStore";
 import { log } from "@/lib/log";
 import { throttle } from "@/lib/utils";
+import { worldWriteToken } from "@/lib/worldAuth";
 
+import { useAgentMemoryStore } from "./agentMemoryStore";
 import { useBoxStore } from "./boxStore";
 import { useCommunicationStore } from "./communicationStore";
 import { useRawEyeEventStore } from "./rawEyeEventStore";
 
-// Delay before rebuilding a CLOSED EventSource (one that gave up retrying).
-const RECONNECT_DELAY_MS = 3000;
-// EventHub emits a named `ping` event every 10 s; >25 s of silence means the
-// SSE pipe went silently half-open (e.g. HTTP/3 or proxy drop without FIN).
-const SSE_SILENCE_TIMEOUT_MS = 25_000;
-const VISIBILITY_STALE_TIMEOUT_MS = 15_000;
-const LIVENESS_CHECK_INTERVAL_MS = 5_000;
-const FORCE_RECONNECT_MIN_GAP_MS = 5_000;
+// Client ping interval: answered at Cloudflare's edge via EventHub's
+// setWebSocketAutoResponse("ping", "pong") without waking the hibernated DO.
+const PING_INTERVAL_MS = 20_000;
+const PONG_TIMEOUT_MS = 10_000;
+const RECONNECT_BASE_MS = 1_000;
+const RECONNECT_MAX_MS = 10_000;
+const FORCE_RECONNECT_MIN_GAP_MS = 3_000;
 
-// The id and per-stream secret used for the current connection: reconnects
-// reuse clientId and mint a fresh streamToken so leave beacons can only close
-// the caller's own stream.
 let lastClientId: string | undefined;
-let activeStreamToken: string | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let livenessTimer: ReturnType<typeof setInterval> | null = null;
-let lastServerEventAt = 0;
+let pingTimer: ReturnType<typeof setInterval> | null = null;
+let pongTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let intentionalDisconnect = false;
 let lastForcedReconnectAt = 0;
+let lastServerActivityAt = 0;
 
-const sendLeaveBeacon = (clientId: string, streamToken: string): void => {
-  const url = `/api/events?leave=1&id=${encodeURIComponent(clientId)}&sid=${encodeURIComponent(streamToken)}`;
-  if (
-    typeof navigator !== "undefined" &&
-    typeof navigator.sendBeacon === "function" &&
-    navigator.sendBeacon(url)
-  ) {
-    return;
+const buildWebSocketUrl = (clientId: string): string => {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const url = new URL(`${protocol}//${window.location.host}/api/events`);
+  url.searchParams.set("id", clientId);
+  const token = worldWriteToken();
+  if (token) {
+    url.searchParams.set("token", token);
   }
-  void fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+  return url.toString();
+};
+
+const clearSocketTimers = (): void => {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (pingTimer) {
+    clearInterval(pingTimer);
+    pingTimer = null;
+  }
+  if (pongTimer) {
+    clearTimeout(pongTimer);
+    pongTimer = null;
+  }
 };
 
 interface EventStoreState {
@@ -60,7 +78,7 @@ interface EventStoreState {
   hasReceivedInitialHost: boolean;
   hostId: string | null;
   agents: AIAgent[];
-  eventSourceInstance: EventSource | null;
+  socket: WebSocket | null;
 }
 
 interface EventStoreActions {
@@ -68,31 +86,40 @@ interface EventStoreActions {
   disconnect: () => void;
   forceReconnect: (reason: string) => void;
   checkStreamHealth: () => void;
+  sendEyeUpdate: (eyeUpdate: EyeUpdateType) => void;
   sendBoxUpdate: (boxUpdate: ValidatedBoxUpdatePayloadType) => void;
   sendChatMessage: (message: ChatMessageEventType) => Promise<void>;
+  sendHostStatus: (aiReady: boolean) => void;
+  sendAgentMemory: (agentId: string, memory: AgentMemoryState) => void;
   _handleMessage: (event: MessageEvent) => void;
-  _handleError: (event: Event) => void;
 }
 
 export const useEventStore = create<EventStoreState & EventStoreActions>()(
   immer((set, get) => {
-    const sendBoxUpdateNow = async (
-      boxUpdate: ValidatedBoxUpdatePayloadType,
-    ): Promise<void> => {
-      if (!get().isConnected) {
-        log.warn("sse", "Box update skipped: not connected");
-        return;
+    const sendRaw = (payload: unknown): boolean => {
+      const ws = get().socket;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      try {
+        ws.send(JSON.stringify(payload));
+        return true;
+      } catch (error) {
+        log.warn("ws", "Failed to send WebSocket message", {
+          error: String(error),
+        });
+        return false;
       }
+    };
 
+    const sendBoxUpdateNow = (boxUpdate: ValidatedBoxUpdatePayloadType) => {
+      if (!get().isConnected) return;
       const parsedPayload = BoxUpdatePayloadSchema.safeParse(boxUpdate);
       if (!parsedPayload.success) {
-        log.error("sse", "Invalid box update payload before sending", {
+        log.error("ws", "Invalid box update payload before sending", {
           details: parsedPayload.error.flatten(),
         });
         return;
       }
-
-      await postWorldEventChecked(parsedPayload.data, { kind: "box update" });
+      sendRaw(parsedPayload.data);
     };
 
     // One throttle per box id. A single shared throttle would let box B's
@@ -100,7 +127,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
     // pose permanently untransmitted (viewers see it hovering mid-motion).
     const throttledBoxSenders = new Map<
       string,
-      (u: ValidatedBoxUpdatePayloadType) => Promise<void | undefined>
+      (u: ValidatedBoxUpdatePayloadType) => void
     >();
     const throttledSendForBox = (id: string) => {
       let sender = throttledBoxSenders.get(id);
@@ -111,6 +138,20 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
       return sender;
     };
 
+    const scheduleReconnect = () => {
+      if (intentionalDisconnect || !lastClientId || reconnectTimer) return;
+      const myId = lastClientId;
+      const delay = Math.min(
+        RECONNECT_BASE_MS * 2 ** reconnectAttempt,
+        RECONNECT_MAX_MS,
+      );
+      reconnectAttempt = Math.min(reconnectAttempt + 1, 6);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        get().connect(myId);
+      }, delay);
+    };
+
     return {
       isConnected: false,
       connectedAt: Date.now(),
@@ -118,55 +159,80 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
       hasReceivedInitialHost: false,
       hostId: null,
       agents: getAIAgents(),
-      eventSourceInstance: null,
+      socket: null,
 
       connect: (myId: string) => {
-        if (get().eventSourceInstance || get().isConnected) return;
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
+        const existing = get().socket;
+        if (
+          existing &&
+          (existing.readyState === WebSocket.OPEN ||
+            existing.readyState === WebSocket.CONNECTING)
+        ) {
+          return;
         }
-        if (livenessTimer) {
-          clearInterval(livenessTimer);
-          livenessTimer = null;
-        }
+        clearSocketTimers();
+        intentionalDisconnect = false;
         lastClientId = myId;
-        const streamToken = crypto.randomUUID();
-        activeStreamToken = streamToken;
-        lastServerEventAt = Date.now();
-        const es = new EventSource(
-          `/api/events?id=${encodeURIComponent(myId)}&sid=${encodeURIComponent(streamToken)}`,
-        );
+        lastServerActivityAt = Date.now();
+
+        const ws = new WebSocket(buildWebSocketUrl(myId));
         set({
-          eventSourceInstance: es,
+          socket: ws,
           isConnected: false,
           connectedAt: Date.now(),
           hasReceivedInitialHost: false,
         });
 
-        es.onopen = () => {
-          lastServerEventAt = Date.now();
+        ws.onopen = () => {
+          if (get().socket !== ws) return;
+          reconnectAttempt = 0;
+          lastServerActivityAt = Date.now();
           set((state) => {
             state.isConnected = true;
             state.connectedAt = Date.now();
             state.connectionSeq += 1;
             state.hasReceivedInitialHost = false;
           });
-        };
-        es.addEventListener("ping", () => {
-          lastServerEventAt = Date.now();
-        });
-        es.onmessage = (event: MessageEvent) => get()._handleMessage(event);
-        es.onerror = (event: Event) => get()._handleError(event);
 
-        livenessTimer = setInterval(() => {
-          if (
-            get().isConnected &&
-            Date.now() - lastServerEventAt > SSE_SILENCE_TIMEOUT_MS
-          ) {
-            get().forceReconnect("SSE stream silent past watchdog timeout");
-          }
-        }, LIVENESS_CHECK_INTERVAL_MS);
+          pingTimer = setInterval(() => {
+            if (get().socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+            try {
+              ws.send("ping");
+            } catch {
+              get().forceReconnect("WebSocket ping send failed");
+              return;
+            }
+            if (pongTimer) clearTimeout(pongTimer);
+            pongTimer = setTimeout(() => {
+              pongTimer = null;
+              if (get().socket === ws && get().isConnected) {
+                get().forceReconnect("WebSocket pong timeout");
+              }
+            }, PONG_TIMEOUT_MS);
+          }, PING_INTERVAL_MS);
+        };
+
+        ws.onmessage = (event: MessageEvent) => {
+          if (get().socket !== ws) return;
+          get()._handleMessage(event);
+        };
+
+        ws.onerror = () => {
+          if (get().socket !== ws) return;
+          log.warn("ws", "WebSocket error");
+        };
+
+        ws.onclose = () => {
+          if (get().socket !== ws) return;
+          clearSocketTimers();
+          set({
+            socket: null,
+            isConnected: false,
+            hostId: null,
+            hasReceivedInitialHost: false,
+          });
+          scheduleReconnect();
+        };
       },
 
       forceReconnect: (reason: string) => {
@@ -174,68 +240,95 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
         const now = Date.now();
         if (now - lastForcedReconnectAt < FORCE_RECONNECT_MIN_GAP_MS) return;
         lastForcedReconnectAt = now;
-        log.warn("sse", "Forcing SSE reconnect", { reason });
+        log.warn("ws", "Forcing WebSocket reconnect", { reason });
 
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
+        clearSocketTimers();
+        const ws = get().socket;
+        if (ws) {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          try {
+            ws.close(1000, "reconnect");
+          } catch {
+            // Ignore close errors on broken sockets.
+          }
         }
-        if (livenessTimer) {
-          clearInterval(livenessTimer);
-          livenessTimer = null;
-        }
-        const es = get().eventSourceInstance;
-        if (es) {
-          es.onopen = null;
-          es.onmessage = null;
-          es.onerror = null;
-          es.close();
-        }
-        activeStreamToken = undefined;
         set({
-          eventSourceInstance: null,
+          socket: null,
           isConnected: false,
           hostId: null,
           hasReceivedInitialHost: false,
         });
+        reconnectAttempt = 0;
         get().connect(lastClientId);
       },
 
       checkStreamHealth: () => {
-        if (
-          get().isConnected &&
-          Date.now() - lastServerEventAt > VISIBILITY_STALE_TIMEOUT_MS
-        ) {
-          get().forceReconnect("SSE stream stale after returning to tab");
+        const ws = get().socket;
+        if (!ws) {
+          if (!intentionalDisconnect && lastClientId) {
+            get().connect(lastClientId);
+          }
+          return;
+        }
+        if (ws.readyState !== WebSocket.OPEN) {
+          if (ws.readyState !== WebSocket.CONNECTING) {
+            get().forceReconnect("WebSocket closed while tab hidden");
+          }
+          return;
+        }
+        // Probe immediately on foreground return if idle > 15 s.
+        if (Date.now() - lastServerActivityAt > 15_000) {
+          try {
+            ws.send("ping");
+            if (pongTimer) clearTimeout(pongTimer);
+            pongTimer = setTimeout(() => {
+              pongTimer = null;
+              if (get().socket === ws && get().isConnected) {
+                get().forceReconnect("WebSocket stale after tab return");
+              }
+            }, PONG_TIMEOUT_MS);
+          } catch {
+            get().forceReconnect("WebSocket probe failed on tab return");
+          }
         }
       },
 
       disconnect: () => {
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
-        if (livenessTimer) {
-          clearInterval(livenessTimer);
-          livenessTimer = null;
-        }
-        const es = get().eventSourceInstance;
-        if (es) {
-          const idToLeave = lastClientId;
-          const tokenToLeave = activeStreamToken;
-          activeStreamToken = undefined;
-          es.close();
-          if (idToLeave && tokenToLeave) {
-            sendLeaveBeacon(idToLeave, tokenToLeave);
+        intentionalDisconnect = true;
+        clearSocketTimers();
+        const ws = get().socket;
+        if (ws) {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          try {
+            ws.close(1000, "client disconnect");
+          } catch {
+            // Ignore already-closed sockets.
           }
-          set({
-            eventSourceInstance: null,
-            isConnected: false,
-            // A client that is no longer listening must not keep acting as
-            // host (driving agents and box physics) off a stale election.
-            hostId: null,
-          });
         }
+        set({
+          socket: null,
+          isConnected: false,
+          hostId: null,
+          hasReceivedInitialHost: false,
+        });
+      },
+
+      sendEyeUpdate: (eyeUpdate: EyeUpdateType) => {
+        if (!get().isConnected) return;
+        const parsed = ValidatedEyeUpdatePayloadSchema.safeParse(eyeUpdate);
+        if (!parsed.success) {
+          log.error("ws", "Invalid eyeUpdate payload before sending", {
+            details: parsed.error.flatten(),
+          });
+          return;
+        }
+        sendRaw(parsed.data);
       },
 
       // Fire-and-forget: the optimistic update is synchronous and the send is
@@ -247,27 +340,51 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
 
       sendChatMessage: async (message: ChatMessageEventType) => {
         if (!get().isConnected) {
-          log.warn("sse", "Chat message skipped: not connected");
+          log.warn("ws", "Chat message skipped: not connected");
           return;
         }
-
         const parsedPayload = ChatMessageEventSchema.safeParse(message);
         if (!parsedPayload.success) {
-          log.error("sse", "Invalid chat message payload before sending", {
+          log.error("ws", "Invalid chat message payload before sending", {
             details: parsedPayload.error.flatten(),
           });
           return;
         }
+        sendRaw(parsedPayload.data);
+      },
 
-        await postWorldEventChecked(parsedPayload.data, {
-          kind: "chat message",
-        });
+      sendHostStatus: (aiReady: boolean) => {
+        if (!get().isConnected) return;
+        const payload: HostStatusEventType = {
+          v: WIRE_FORMAT_VERSION,
+          type: "hostStatus",
+          aiReady,
+        };
+        sendRaw(payload);
+      },
+
+      sendAgentMemory: (agentId: string, memory: AgentMemoryState) => {
+        if (!get().isConnected) return;
+        const payload: AgentMemoryEventType = {
+          v: WIRE_FORMAT_VERSION,
+          type: "agentMemory",
+          agentId,
+          memory,
+        };
+        sendRaw(payload);
       },
 
       // Direct fan-out: each event type goes straight to the store that owns
       // it. `data` is already narrowed by the discriminated union — no casts.
       _handleMessage: (event: MessageEvent) => {
-        lastServerEventAt = Date.now();
+        lastServerActivityAt = Date.now();
+        if (pongTimer) {
+          clearTimeout(pongTimer);
+          pongTimer = null;
+        }
+        if (event.data === "pong") return;
+        if (typeof event.data !== "string") return;
+
         try {
           const raw: unknown = JSON.parse(event.data);
           if (
@@ -277,7 +394,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             typeof (raw as { v?: unknown }).v === "number" &&
             (raw as { v: number }).v !== WIRE_FORMAT_VERSION
           ) {
-            log.warn("sse", "Wire format version mismatch — reload to update", {
+            log.warn("ws", "Wire format version mismatch — reload to update", {
               expected: WIRE_FORMAT_VERSION,
               received: (raw as { v: number }).v,
             });
@@ -286,7 +403,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
 
           const parsedEvent = EventSchema.safeParse(raw);
           if (!parsedEvent.success) {
-            log.error("sse", "Failed to parse event", {
+            log.error("ws", "Failed to parse WebSocket event", {
               details: parsedEvent.error.flatten(),
             });
             return;
@@ -308,6 +425,10 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             }
           } else if (data.type === "box") {
             useBoxStore.getState().handleBoxEvent(data);
+          } else if (data.type === "agentMemory") {
+            useAgentMemoryStore
+              .getState()
+              .hydrateAgentMemory(data.agentId, data.memory);
           } else if (data.type === "host") {
             // Hydrate box pose + velocity snapshots BEFORE promoting hostId so
             // newly mounted dynamic RigidBodies start with the handoff state.
@@ -326,33 +447,9 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             }
           }
         } catch (error) {
-          log.error("sse", "Error processing SSE message", {
+          log.error("ws", "Error processing WebSocket message", {
             error: String(error),
           });
-        }
-      },
-
-      _handleError: () => {
-        log.error("sse", "EventSource connection error");
-        // Keep the instance: EventSource reconnects by itself and onopen will
-        // flip isConnected back. Only a CLOSED source is done for good — drop
-        // it and retry with a fresh one. hostId is cleared either way so a
-        // disconnected ex-host stops driving agents (and double-billing
-        // Gemini) off a stale election; the stream replays the current host
-        // on (re)connect.
-        const es = get().eventSourceInstance;
-        const closed = es?.readyState === EventSource.CLOSED;
-        set((state) => {
-          state.isConnected = false;
-          state.hostId = null;
-          if (closed) state.eventSourceInstance = null;
-        });
-        if (closed && lastClientId) {
-          const myId = lastClientId;
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            get().connect(myId);
-          }, RECONNECT_DELAY_MS);
         }
       },
     };

@@ -3,6 +3,7 @@
 // never persisted across browser sessions).
 import { create } from "zustand";
 
+import { exposeStoreForDebug } from "@/lib/exposeStore";
 import { worldWriteToken } from "@/lib/worldAuth";
 
 export type ClientAiAuthMode =
@@ -247,3 +248,5 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
       }),
   }),
 );
+
+exposeStoreForDebug("__aiControlStore", useAiControlStore);

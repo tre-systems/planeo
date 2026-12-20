@@ -1,7 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
-import { fetchAiStatus, verifyOwnerPasscode } from "@/lib/aiClient";
+import {
+  fetchAiStatus,
+  gatherWorld,
+  verifyOwnerPasscode,
+} from "@/lib/aiClient";
 import {
   isServerBudgetExhausted,
   useAiControlStore,
@@ -56,6 +60,11 @@ export const AiAccessModal = () => {
     text: string;
   } | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [gathering, setGathering] = useState(false);
+  const [gatherFeedback, setGatherFeedback] = useState<{
+    kind: "ok" | "error";
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -71,6 +80,7 @@ export const AiAccessModal = () => {
   const handleClose = () => {
     setPasscodeFeedback(null);
     setByokFeedback(null);
+    setGatherFeedback(null);
     setModalOpen(false);
   };
 
@@ -119,7 +129,26 @@ export const AiAccessModal = () => {
     clearCredentials();
     setPasscodeFeedback(null);
     setByokFeedback(null);
+    setGatherFeedback(null);
     await fetchAiStatus();
+  };
+
+  const handleGatherWorld = async () => {
+    setGathering(true);
+    setGatherFeedback(null);
+    const result = await gatherWorld();
+    setGathering(false);
+    setGatherFeedback(
+      result.ok
+        ? {
+            kind: "ok",
+            text: `Gathered ${result.boxes} cubes and ${result.agents} agents back to the gallery center.`,
+          }
+        : {
+            kind: "error",
+            text: "Owner authorization is required to reset world positions.",
+          },
+    );
   };
 
   const budgetExhausted =
@@ -295,6 +324,34 @@ export const AiAccessModal = () => {
             </p>
           )}
         </form>
+
+        {(authMode === "owner" || authMode === "open") && (
+          <div className="ai-form-section">
+            <span className="ai-field-label">Owner World Controls</span>
+            <p className="ai-field-hint">
+              Pull drifted art cubes and AI agents back to the gallery center
+              while preserving chat history and agent memories.
+            </p>
+            <div className="ai-input-row">
+              <button
+                type="button"
+                className="icon-btn ai-secondary-btn"
+                disabled={gathering}
+                onClick={handleGatherWorld}
+              >
+                {gathering ? "Gathering…" : "Gather Cubes & Agents"}
+              </button>
+            </div>
+            {gatherFeedback && (
+              <p
+                className={`ai-feedback ai-feedback--${gatherFeedback.kind}`}
+                role="status"
+              >
+                {gatherFeedback.text}
+              </p>
+            )}
+          </div>
+        )}
 
         {(ownerToken || byokApiKey) && (
           <footer className="ai-dialog-footer">

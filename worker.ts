@@ -8,6 +8,7 @@ import {
   handleAiStatus,
   handleAuthVerify,
   handleGetTtsAudio,
+  handleWorldGather,
 } from "./src/server/routes";
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -42,10 +43,8 @@ export default {
     if (url.pathname === "/api/events") {
       const stub = env.EVENT_HUB.get(env.EVENT_HUB.idFromName("global"));
       const response = await stub.fetch(request);
-      // Pass long-lived SSE streams through directly; wrap JSON POST replies.
-      return request.method === "GET"
-        ? response
-        : withSecurityHeaders(response);
+      // Never reconstruct a 101 WebSocket Upgrade response (it carries `.webSocket`).
+      return response.status === 101 ? response : withSecurityHeaders(response);
     }
 
     if (request.method === "GET" && url.pathname === "/api/ai/status") {
@@ -77,6 +76,8 @@ export default {
         return withSecurityHeaders(await handleAiDecision(request, env));
       if (url.pathname === "/api/ai/chat")
         return withSecurityHeaders(await handleAiChat(request, env));
+      if (url.pathname === "/api/world/gather")
+        return withSecurityHeaders(await handleWorldGather(request, env));
     }
 
     if (url.pathname.startsWith("/api/")) {

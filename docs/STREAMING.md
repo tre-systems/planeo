@@ -29,7 +29,7 @@ Set `WORLD_WRITE_TOKEN` (Worker secret or `.dev.vars`) and build the host
 client with the same value in `VITE_WORLD_WRITE_TOKEN` (in `.env.local`, or
 the shell at `vite build`). Posting events
 then requires the token; anyone else who reaches the world only gets the
-read-only SSE stream. Leave both unset for private local play.
+read-only WebSocket stream. Leave both unset for private local play.
 
 ## Keeping model spend predictable
 

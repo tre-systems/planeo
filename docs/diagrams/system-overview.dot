@@ -59,7 +59,7 @@ digraph PlaneoSystemOverview {
     scene [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>React Three Fiber scene</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">Scene · Eyes · LocalPlayerEye (L1) · Boxes · HUD · TouchControls</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     hooks [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Hooks</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">useEventSource · useEyePositionReporting · SimulationTick<BR/>useAIAgentController · useAiChat (multi-agent routing)</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     stores [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Zustand stores</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">event · rawEye · eyes · box · chat · agentMemory · aiControl · aiVision</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
-    transport [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Transport</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EventSource (SSE in) · eventEgress POST (out)</FONT></TD></TR></TABLE>>];
+    transport [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Transport</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">WebSocket (bi-directional) · ping/pong auto-response</FONT></TD></TR></TABLE>>];
     scene -> hooks [style=invis];
     hooks -> stores [style=invis];
     stores -> transport [style=invis];
@@ -70,14 +70,14 @@ digraph PlaneoSystemOverview {
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
           <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#334155"><B>CLOUDFLARE WORKER</B></FONT></TD></TR>
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#64748b">One Worker (worker.ts) is the whole server: SSE, API routes, and static assets.</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#64748b">One Worker (worker.ts) is the whole server: WebSockets, API routes, and static assets.</FONT></TD></TR>
         </TABLE>
       >,
       labelloc=t, labeljust=l,
       color="#cdd5e0", fillcolor="#f7f9fc", style="rounded,filled", penwidth=1.8, margin=22
     ];
 
-    entry [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>worker.ts entry</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">routes /api/events to the DO, /api/ai/* + /api/tts<BR/>to handlers, everything else to static assets</FONT></TD></TR></TABLE>>, color="#1f2f46", fillcolor="#eef1f6:#ffffff"];
+    entry [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>worker.ts entry</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">routes /api/events to the DO, /api/ai/* · /api/tts · /api/world/gather<BR/>to handlers, everything else to static assets</FONT></TD></TR></TABLE>>, color="#1f2f46", fillcolor="#eef1f6:#ffffff"];
 
     subgraph cluster_next {
       graph [
@@ -104,8 +104,8 @@ digraph PlaneoSystemOverview {
         labelloc=t, labeljust=l,
         color="#99d5cf", fillcolor="#f0fdfa", style="rounded,filled", penwidth=1.8, margin=18
       ];
-      do_state [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Memory + DO SQLite state</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes · boxes · chat_history · chat_audio · usage_log</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
-      do_sse [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>SSE broadcast + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">text/event-stream · leave=1 beacon · $0 idle hibernation</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+      do_state [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Memory + DO SQLite state</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes · boxes · agent_memory · chat_history · chat_audio · usage_log</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+      do_sse [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Hibernatable WebSockets + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">ctx.acceptWebSocket · edge ping/pong · idle Host yield · $0 hibernation</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
       do_state -> do_sse [style=invis];
     }
   }
@@ -124,8 +124,7 @@ digraph PlaneoSystemOverview {
     gemini [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Google Gemini (BYOK / owner)</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">gemini-3.5-flash-lite · minimal thinking</FONT></TD></TR></TABLE>>];
   }
 
-  transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">GET /api/events  (SSE)</FONT></TD></TR></TABLE>>, lhead=cluster_worker];
-  transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">POST eyeUpdate / boxUpdate / chat / leave=1</FONT></TD></TR></TABLE>>, style=dashed, color="#6b7280", fontcolor="#6b7280"];
+  transport -> entry [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">WS /api/events  (bi-directional + ping/pong)</FONT></TD></TR></TABLE>>, lhead=cluster_worker, dir=both];
   entry -> do_state [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">/api/events → stub</FONT></TD></TR></TABLE>>, lhead=cluster_do];
   entry -> pages [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">all other requests</FONT></TD></TR></TABLE>>, lhead=cluster_next];
   scene -> actions [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#dfe3e9" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#6b7280">POST /api/ai/* · GET /api/tts/:id (aiClient)</FONT></TD></TR></TABLE>>, ltail=cluster_browser, lhead=cluster_next, style=dashed, color="#6b7280", fontcolor="#6b7280"];

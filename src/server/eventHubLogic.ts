@@ -6,6 +6,7 @@
 
 import { WIRE_FORMAT_VERSION, type Vec3 } from "../domain/common";
 import { type AIAgent } from "../domain/config";
+import { ARENA_RADIUS, GROUND_Y_POSITION } from "../domain/sceneConstants";
 
 import type { BoxEventType } from "../domain/box";
 import type {
@@ -62,6 +63,25 @@ export const mergeEye = (
   return msg;
 };
 
+// Softly clamp a cube's XZ position inside the gallery arena and rescue cubes
+// that fall below the physics floor so artwork never drifts off into void.
+export const clampBoxPosition = (
+  p: Vec3,
+  arenaRadius: number = ARENA_RADIUS,
+): Vec3 => {
+  let [x, y, z] = p;
+  const dist = Math.hypot(x, z);
+  if (dist > arenaRadius && dist > 0) {
+    const scale = arenaRadius / dist;
+    x = Math.round(x * scale * 100) / 100;
+    z = Math.round(z * scale * 100) / 100;
+  }
+  if (y < GROUND_Y_POSITION - 5) {
+    y = 5;
+  }
+  return [x, y, z];
+};
+
 // Last-write-wins merge of a box pose/velocity update. A box's color is set at
 // init and preserved here; an update for an unknown box (no existing color) is
 // dropped.
@@ -76,12 +96,14 @@ export const mergeBox = (
   },
   now: number,
 ): BoxEventType | null => {
-  const newP = incoming.p ?? existing?.p;
+  const rawP = incoming.p ?? existing?.p;
   const newO = incoming.o ?? existing?.o;
   const newLv = incoming.lv ?? existing?.lv;
   const newAv = incoming.av ?? existing?.av;
 
-  if (newP === undefined || newO === undefined || !existing?.c) return null;
+  if (rawP === undefined || newO === undefined || !existing?.c) return null;
+
+  const newP = clampBoxPosition(rawP);
 
   const merged: BoxEventType = {
     v: WIRE_FORMAT_VERSION,
@@ -145,24 +167,40 @@ export const findStaleEyeIds = (
 export interface HostCandidate {
   clientId: string;
   active: boolean;
+  aiReady?: boolean | undefined;
+  connectedAt?: number | undefined;
 }
 
-// The simulation host is the oldest *active* connected client (one that has
-// entered the world rather than idling on the Start overlay). Falls back to
-// the oldest connected client when nobody is active yet, or undefined when
-// nobody is connected. Also accepts plain string ids for legacy callers/tests.
+// 3-tier deterministic simulation host election (sorted by connectedAt so order
+// survives Durable Object WebSocket hibernation wakeups):
+//   1. Oldest active, foreground/unpaused client (`active && aiReady !== false`)
+//   2. Oldest active client (even if idle/hidden, so physics never stops)
+//   3. Oldest connected client (still on StartOverlay)
+// Also accepts plain string ids for legacy callers/tests.
 export const pickHost = (
   candidates: Iterable<string | HostCandidate>,
 ): string | undefined => {
-  let firstConnected: string | undefined;
+  const normalized: HostCandidate[] = [];
+  let index = 0;
   for (const item of candidates) {
     if (typeof item === "string") {
       return item;
     }
-    if (item.active) return item.clientId;
-    if (firstConnected === undefined) firstConnected = item.clientId;
+    normalized.push({
+      ...item,
+      connectedAt: item.connectedAt ?? index,
+    });
+    index += 1;
   }
-  return firstConnected;
+  if (normalized.length === 0) return undefined;
+  normalized.sort((a, b) => (a.connectedAt ?? 0) - (b.connectedAt ?? 0));
+
+  let firstActive: string | undefined;
+  for (const item of normalized) {
+    if (item.active && item.aiReady !== false) return item.clientId;
+    if (item.active && firstActive === undefined) firstActive = item.clientId;
+  }
+  return firstActive ?? normalized[0].clientId;
 };
 
 // Maximum number of recent chat messages persisted in DO SQLite and replayed

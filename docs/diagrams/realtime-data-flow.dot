@@ -58,7 +58,7 @@ digraph PlaneoRealtimeDataFlow {
     ];
     cam [label=<<B>Camera move / box drag</B>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     report [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>useEyePositionReporting</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">poll 100 ms · 10 s keepalive · reconnect re-announce</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
-    beacon [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eventEgress + leave beacon</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">POST /api/events · authenticated sid leave on pagehide</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    beacon [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eventStore WebSocket send</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyeUpdate · boxUpdate · chat · hostStatus · agentMemory</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     cam -> report -> beacon;
   }
 
@@ -73,8 +73,8 @@ digraph PlaneoRealtimeDataFlow {
       labelloc=t, labeljust=l,
       color="#99d5cf", fillcolor="#f0fdfa", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    setstate [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>setEye / setBox / chat</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EventSchema (v:1) · merge pose + vel · DO SQLite persist</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
-    bcast [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>broadcast + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes/boxes/chat replay before active-first host election<BR/>eyeLeave on close · 30 s stale sweep (AI-exempt) · $0 idle</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+    setstate [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>webSocketMessage / REST POST</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EventSchema (v:1) · arena clamp · DO SQLite + WS attachments</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
+    bcast [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Hibernatable broadcast + replay</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">eyes/boxes/memory/chat replay · 3-tier Host yield<BR/>native webSocketClose eyeLeave · edge ping/pong hibernation</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
     setstate -> bcast;
   }
 
@@ -83,13 +83,13 @@ digraph PlaneoRealtimeDataFlow {
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
           <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#1f5fbf"><B>INBOUND (every client)</B></FONT></TD></TR>
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#496f9f">One SSE stream, parsed once, fanned out by event type. Eyes flow through three layers: raw → synchronizer → animated.</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#496f9f">One hibernatable WebSocket, parsed once, fanned out by event type. Eyes flow through three layers: raw → synchronizer → animated.</FONT></TD></TR>
         </TABLE>
       >,
       labelloc=t, labeljust=l,
       color="#b9d8ff", fillcolor="#f5faff", style="rounded,filled", penwidth=1.8, margin=18
     ];
-    es [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>EventSource</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">GET /api/events</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
+    es [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>WebSocket</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">WS /api/events · edge pong</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
     handle [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>eventStore._handleMessage</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">safeParse (v:1) · fan out by type · hydrate host handoff</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
 
     raw [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>rawEyeEventStore</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">raw { p, l, name, t } off the wire · stale sweep 30 s</FONT></TD></TR></TABLE>>, color="#2f80ed", fillcolor="#edf7ff:#ffffff"];
@@ -112,6 +112,6 @@ digraph PlaneoRealtimeDataFlow {
     boxAnim -> boxRender;
   }
 
-  beacon -> setstate [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">POST event</FONT></TD></TR></TABLE>>, lhead=cluster_hub, ltail=cluster_out];
-  bcast -> es [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">SSE (text/event-stream)</FONT></TD></TR></TABLE>>, lhead=cluster_in, ltail=cluster_hub];
+  beacon -> setstate [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">WS frame (JSON / ping)</FONT></TD></TR></TABLE>>, lhead=cluster_hub, ltail=cluster_out];
+  bcast -> es [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">WS broadcast / pong</FONT></TD></TR></TABLE>>, lhead=cluster_in, ltail=cluster_hub];
 }

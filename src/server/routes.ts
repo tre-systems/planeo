@@ -258,3 +258,26 @@ export const handleGetTtsAudio = async (
 
   return audioResponse;
 };
+
+// Owner-only world reset: gathers drifted cubes and persistent AI agents back
+// to the center gallery while preserving chat history, memories, and budgets.
+export const handleWorldGather = async (
+  request: Request,
+  env: Env,
+): Promise<Response> => {
+  const auth = await authorizeAiRequest(request.headers, env, {
+    allowByok: false,
+    allowPublicFreeTier: false,
+  });
+  if (auth.mode !== "owner" && auth.mode !== "open") {
+    return Response.json(
+      { ok: false, reason: "unauthorized" } satisfies ActionResult<never>,
+      { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const stub = env.EVENT_HUB.get(env.EVENT_HUB.idFromName("global"));
+  const gathered = await stub.gatherWorld();
+  return Response.json(gathered, {
+    headers: { "Cache-Control": "no-store" },
+  });
+};

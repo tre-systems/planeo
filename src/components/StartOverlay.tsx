@@ -35,7 +35,7 @@ export const StartOverlay = ({
           talk in real time.
         </p>
         <ul className="start-chips" aria-label="World capabilities">
-          <li className="start-chip">SSE + Persistent Durable Object</li>
+          <li className="start-chip">WebSockets + Hibernating DO</li>
           <li className="start-chip">Workers AI · Gemma 4</li>
           <li className="start-chip">Rapier Physics</li>
           <li className="start-chip">Shared Eyeball Presence</li>

@@ -6,7 +6,6 @@ import {
   ValidatedEyeUpdatePayloadSchema,
   type EyeUpdateType,
 } from "@/domain/event";
-import { postHeartbeatEvent, postWorldEvent } from "@/lib/eventEgress";
 import { log } from "@/lib/log";
 import { useEventStore } from "@/stores/eventStore";
 
@@ -61,20 +60,7 @@ export const useEyePositionReporting = (
         });
         return;
       }
-      if (force) {
-        void postHeartbeatEvent(parsed.data as EyeUpdateType).then((res) => {
-          if (
-            res?.subscribed === false &&
-            useEventStore.getState().isConnected
-          ) {
-            useEventStore
-              .getState()
-              .forceReconnect("server reported client no longer subscribed");
-          }
-        });
-      } else {
-        postWorldEvent(parsed.data as EyeUpdateType);
-      }
+      useEventStore.getState().sendEyeUpdate(parsed.data as EyeUpdateType);
       if (built.sentP) lastSentRef.current.p = built.sentP;
       if (built.sentL) lastSentRef.current.l = built.sentL;
       if (force) lastForcedAtRef.current = now;

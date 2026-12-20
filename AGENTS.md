@@ -20,7 +20,7 @@ variable is `"true"`; otherwise deploys run via `npm run deploy`.
 Read before substantial work:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — the comprehensive technical reference:
-  system overview, codebase map, patterns, the SSE wire protocol, the AI loop,
+  system overview, codebase map, patterns, the WebSocket wire protocol, the AI loop,
   and the constants that matter.
 - [`docs/BACKLOG.md`](docs/BACKLOG.md) — known limitations and intentional gaps.
   Read it before "fixing" something that is already a tracked, deliberate quirk.
@@ -71,7 +71,7 @@ Read before substantial work:
 - `npm run preview` — `vite build && wrangler dev` on <http://localhost:8787>:
   the full Workers runtime, **including** the `EventHub` DO and remote Workers AI.
 - `npm run preview:local` — `vite build && wrangler dev --local --var AI_WORKERS_AI_DISABLED:true`:
-  100% offline local DO + physics + SSE runtime (used by Playwright CI).
+  100% offline local DO + physics + WebSockets runtime (used by Playwright CI).
 - `npm run deploy` — `vite build && wrangler deploy` to Cloudflare.
 - Secrets go in `.dev.vars` locally (copy from
   [`.dev.vars.example`](.dev.vars.example)); non-secret world config is in
@@ -95,7 +95,7 @@ Read before substantial work:
   is bundled by Wrangler, not Vite — import domain schemas from their specific
   files via relative paths, never `@/domain` (the `@/` alias belongs to the Vite
   build) or modules that read env at load time.
-- **`src/domain/` schemas are the contracts.** The Zod schemas define the SSE
+- **`src/domain/` schemas are the contracts.** The Zod schemas define the WebSocket
   wire format (`event.ts`) and the JSON the vision model must return
   (`aiAction.ts` → `AIResponseSchema`). A change there ripples to the `EventHub`
   DO, every client, and the LLM prompt at once — keep them in sync.

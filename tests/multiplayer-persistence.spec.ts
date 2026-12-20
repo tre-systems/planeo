@@ -243,7 +243,7 @@ test.describe
       });
       expect(countBeforeLeave).toBeGreaterThanOrEqual(3);
 
-      // Spoofed leave request with wrong sid must NOT kick Gamma.
+      // A separate WebSocket cannot spoof Gamma's clientId to hijack Gamma's eyeball.
       const gammaId = await beta.page.evaluate(() => {
         const entries = Object.entries(
           window.__rawEyeEventStore?.getState().eyes ?? {},
@@ -251,16 +251,39 @@ test.describe
         return entries.find(([, eye]) => eye.name === "Gamma")?.[0] ?? "";
       });
       expect(gammaId).toBeTruthy();
-      await request.post(
-        `/api/events?leave=1&id=${encodeURIComponent(gammaId)}&sid=wrong-secret`,
-      );
-      await beta.page.waitForTimeout(250);
+      await beta.page.evaluate(async (spoofTargetId) => {
+        await new Promise<void>((resolve) => {
+          const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+          const ws = new WebSocket(
+            `${proto}//${window.location.host}/api/events?id=imposter`,
+          );
+          ws.onopen = () => {
+            ws.send(
+              JSON.stringify({
+                v: 1,
+                type: "eyeUpdate",
+                id: spoofTargetId,
+                name: "Hijacked",
+                p: [99, -11.9, 99],
+                l: [99, -11.9, 94],
+                t: Date.now(),
+              }),
+            );
+            setTimeout(() => {
+              ws.close(1000, "done");
+              resolve();
+            }, 150);
+          };
+          ws.onerror = () => resolve();
+        });
+      }, gammaId);
+      await beta.page.waitForTimeout(200);
       expect(
         await beta.page.evaluate(
-          (id) => Boolean(window.__rawEyeEventStore?.getState().eyes?.[id]),
+          (id) => window.__rawEyeEventStore?.getState().eyes?.[id]?.name,
           gammaId,
         ),
-      ).toBe(true);
+      ).toBe("Gamma");
 
       // Disconnect Gamma -> Beta should drop Gamma immediately (far under 30 s)
       // and decrement the online count.
@@ -421,12 +444,52 @@ test.describe
       ).ok(),
     ).toBeTruthy();
 
+    expect(
+      (
+        await request.post("/api/events", {
+          data: {
+            type: "agentMemory",
+            agentId: "ai-agent-1",
+            memory: {
+              lastActions: [
+                { type: "move", direction: "forward", distance: 2 },
+              ],
+              totalDecisions: 4,
+              evictedMovesForward: 1,
+              evictedMovesBackward: 0,
+              evictedTurnsLeft: 0,
+              evictedTurnsRight: 0,
+              evictedIdle: 0,
+              minX: 10,
+              maxX: 33,
+              minZ: -14,
+              maxZ: 5,
+              notes: ["Found the blue cube painting near center"],
+            },
+          },
+        })
+      ).ok(),
+    ).toBeTruthy();
+
     await new Promise((resolve) => setTimeout(resolve, 400));
 
     // Session 2 joins the previously emptied world and must receive persisted
-    // cube pose, persisted Orion position, and replayed chat history.
+    // cube pose, persisted Orion position, persisted Orion memory, and chat.
     const lateJoiner = await openVisitor(browser, { nickname: "LateJoiner" });
     try {
+      await lateJoiner.page.waitForFunction(
+        () => {
+          const mem =
+            window.__agentMemoryStore?.getState().memories["ai-agent-1"];
+          return Boolean(
+            mem &&
+            mem.totalDecisions >= 4 &&
+            mem.notes.includes("Found the blue cube painting near center"),
+          );
+        },
+        undefined,
+        { timeout: 15_000 },
+      );
       await lateJoiner.page.waitForFunction(
         (expectedBox) => {
           const b = window.__boxStore?.getState().boxes.get("box_2");
@@ -528,6 +591,40 @@ test.describe
     } finally {
       await closeVisitor(watcher);
       await closeVisitor(flaky);
+    }
+  });
+
+  test("paused or idle Host automatically yields Host role to an active foreground Viewer", async ({
+    browser,
+  }) => {
+    const first = await openVisitor(browser, { nickname: "IdleHost" });
+    await expect(first.page.locator(".status-pill")).toContainText("· Host", {
+      timeout: 10_000,
+    });
+    const second = await openVisitor(browser, { nickname: "ActiveViewer" });
+    await expect(second.page.locator(".status-pill")).toContainText(
+      "· Viewer",
+      { timeout: 10_000 },
+    );
+
+    try {
+      // Simulate first visitor hitting idle-pause -> sends hostStatus { aiReady: false }.
+      await first.page.evaluate(() => {
+        window.__aiControlStore?.setState({ isIdlePaused: true });
+      });
+
+      // Second (active, foreground) visitor is immediately promoted to Host!
+      await expect(second.page.locator(".status-pill")).toContainText(
+        "· Host",
+        { timeout: 10_000 },
+      );
+      await expect(first.page.locator(".status-pill")).toContainText(
+        "· Viewer",
+        { timeout: 10_000 },
+      );
+    } finally {
+      await closeVisitor(first);
+      await closeVisitor(second);
     }
   });
 });

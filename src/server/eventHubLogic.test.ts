@@ -7,6 +7,7 @@ import {
   buildAgentSeedEyes,
   buildHostEvent,
   buildInitialBoxes,
+  clampBoxPosition,
   findStaleEyeIds,
   mergeBox,
   mergeEye,
@@ -106,6 +107,16 @@ describe("mergeBox", () => {
     expect(
       mergeBox(undefined, { id: "b1", p: [1, 2, 3], o: [0, 0, 0] }, now),
     ).toBeNull();
+  });
+
+  it("clamps drifted cubes inside the arena radius and rescues fallen cubes", () => {
+    const clamped = clampBoxPosition([300, -12, 0], 120);
+    expect(clamped[0]).toBeCloseTo(120, 2);
+    expect(clamped[1]).toBe(-12);
+    expect(clamped[2]).toBeCloseTo(0, 2);
+
+    const rescued = clampBoxPosition([10, -40, 15], 120);
+    expect(rescued).toEqual([10, 5, 15]);
   });
 });
 
@@ -215,6 +226,39 @@ describe("pickHost", () => {
         { clientId: "prestart-2", active: false },
       ]),
     ).toBe("prestart-1");
+  });
+
+  it("yields Host from idle/hidden active clients to an active foreground client", () => {
+    expect(
+      pickHost([
+        { clientId: "idle-host", active: true, aiReady: false, connectedAt: 1 },
+        {
+          clientId: "foreground-viewer",
+          active: true,
+          aiReady: true,
+          connectedAt: 2,
+        },
+      ]),
+    ).toBe("foreground-viewer");
+  });
+
+  it("keeps the oldest active client when all active clients are idle/hidden", () => {
+    expect(
+      pickHost([
+        { clientId: "prestart", active: false, aiReady: false, connectedAt: 1 },
+        { clientId: "idle-1", active: true, aiReady: false, connectedAt: 2 },
+        { clientId: "idle-2", active: true, aiReady: false, connectedAt: 3 },
+      ]),
+    ).toBe("idle-1");
+  });
+
+  it("sorts deterministically by connectedAt regardless of iteration order", () => {
+    expect(
+      pickHost([
+        { clientId: "newer", active: true, aiReady: true, connectedAt: 200 },
+        { clientId: "older", active: true, aiReady: true, connectedAt: 100 },
+      ]),
+    ).toBe("older");
   });
 
   it("returns undefined when nobody is connected", () => {

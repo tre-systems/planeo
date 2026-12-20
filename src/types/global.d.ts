@@ -1,3 +1,5 @@
+import type { useAgentMemoryStore } from "@/stores/agentMemoryStore";
+import type { useAiControlStore } from "@/stores/aiControlStore";
 import type { useBoxStore } from "@/stores/boxStore";
 import type { useCommunicationStore } from "@/stores/communicationStore";
 import type { useEventStore } from "@/stores/eventStore";
@@ -7,6 +9,8 @@ import type { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
 // Debug handles attached by exposeStoreForDebug() outside production.
 declare global {
   interface Window {
+    __agentMemoryStore?: typeof useAgentMemoryStore;
+    __aiControlStore?: typeof useAiControlStore;
     __boxStore?: typeof useBoxStore;
     __communicationStore?: typeof useCommunicationStore;
     __eventStore?: typeof useEventStore;

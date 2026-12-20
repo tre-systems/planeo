@@ -5,13 +5,14 @@ import {
   RigidBody,
   type RapierRigidBody,
 } from "@react-three/rapier";
-import { useRef, useEffect, useCallback, useState } from "react";
+import { useRef, useEffect, useCallback, useMemo } from "react";
 import * as THREE from "three";
 import { useShallow } from "zustand/react/shallow";
 
 import { type ValidatedBoxUpdatePayloadType } from "@/domain/box";
 import { WIRE_FORMAT_VERSION, type Vec3 } from "@/domain/common";
 import { GROUND_Y_POSITION } from "@/domain/sceneConstants";
+import { getBoxArtwork } from "@/lib/boxArtwork";
 import { roundArray, roundVec3 } from "@/lib/utils";
 import { useBoxStore } from "@/stores/boxStore";
 import { useEventStore } from "@/stores/eventStore";
@@ -29,14 +30,6 @@ const scratchNewQuaternion = new THREE.Quaternion();
 const scratchLastQuaternion = new THREE.Quaternion();
 const scratchEuler = new THREE.Euler();
 
-// Predefined list of art image URLs from The Metropolitan Museum of Art Open Access
-const artImageUrls = [
-  "/art/image_1.jpg",
-  "/art/image_2.jpg",
-  "/art/image_3.jpg",
-  "/art/image_4.jpg",
-];
-
 interface SyncedRigidBoxProps {
   boxId: string;
   isHost: boolean;
@@ -50,14 +43,8 @@ const SyncedRigidBox = ({ boxId, isHost }: SyncedRigidBoxProps) => {
   const wasMovingRef = useRef(false);
   const sendBoxUpdate = useEventStore((state) => state.sendBoxUpdate);
 
-  const [stableArtUrl] = useState(() => {
-    return artImageUrls[Math.floor(Math.random() * artImageUrls.length)];
-  });
-
-  const [stableMaterialAttachName] = useState(() => {
-    const randomIndex = Math.floor(Math.random() * 6);
-    return `material-${randomIndex}`;
-  });
+  const { artUrl: stableArtUrl, materialAttachName: stableMaterialAttachName } =
+    useMemo(() => getBoxArtwork(boxId), [boxId]);
 
   // Baseline the send threshold once per box (mount / identity change) only.
   // Re-running on every pose change would overwrite the last *transmitted*

@@ -178,4 +178,24 @@ describe("applyAgentAction", () => {
     expect(result.position).not.toBe(position);
     expect(result.lookAt).not.toBe(lookAt);
   });
+
+  it("clamps moves at the gallery arena boundary and turns gaze inward", () => {
+    const position = new Vector3(110, EYE_Y_POSITION, 0);
+    const lookAt = new Vector3(115, EYE_Y_POSITION, 0);
+
+    const result = applyAgentAction(
+      position,
+      lookAt,
+      { type: "move", direction: "forward", distance: 5 },
+      10,
+      120,
+    );
+
+    expect(Math.hypot(result.position.x, result.position.z)).toBeCloseTo(
+      120,
+      6,
+    );
+    // Turning inward from (+120, 0) points lookAt back toward -X.
+    expect(result.lookAt.x).toBeLessThan(result.position.x);
+  });
 });

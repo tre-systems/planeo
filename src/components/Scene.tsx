@@ -12,7 +12,11 @@ import { LocalPlayerEye } from "@/components/LocalPlayerEye";
 import { StartOverlay } from "@/components/StartOverlay";
 import { TouchControls } from "@/components/TouchControls";
 import { WorldStatusBar } from "@/components/WorldStatusBar";
-import { EYE_Y_POSITION, GROUND_Y_POSITION } from "@/domain/sceneConstants";
+import {
+  EYE_Y_POSITION,
+  GROUND_Y_POSITION,
+  PLAYER_ARENA_RADIUS,
+} from "@/domain/sceneConstants";
 import { useEventSource } from "@/hooks/useEventSource";
 import { useEyePositionReporting } from "@/hooks/useEyePositionReporting";
 import { SimulationTick } from "@/hooks/useSimulationTick";
@@ -149,6 +153,12 @@ const CanvasContent = ({
 
     if (currentVelocity.current.lengthSq() > 0) {
       camera.position.addScaledVector(currentVelocity.current, clampedDelta);
+      const radialDist = Math.hypot(camera.position.x, camera.position.z);
+      if (radialDist > PLAYER_ARENA_RADIUS) {
+        const scale = PLAYER_ARENA_RADIUS / radialDist;
+        camera.position.x *= scale;
+        camera.position.z *= scale;
+      }
     }
 
     if (Math.abs(currentRotationSpeed.current) > 0) {
@@ -260,7 +270,7 @@ const Scene = ({
   const keyboard = useKeyboardControls();
   const spawnPosition = useMemo(() => getPlayerSpawnPosition(myId), [myId]);
 
-  useEventSource(myId);
+  useEventSource(myId, isStarted);
 
   if (!isStarted) {
     return (

@@ -90,6 +90,25 @@ export const verifyOwnerPasscode = async (
   }
 };
 
+export const gatherWorld = async (): Promise<
+  { ok: true; boxes: number; agents: number } | { ok: false }
+> => {
+  try {
+    const response = await fetch("/api/world/gather", {
+      method: "POST",
+      headers: buildAuthHeaders({ includeByok: false }),
+    });
+    if (!response.ok) return { ok: false };
+    return (await response.json()) as {
+      ok: true;
+      boxes: number;
+      agents: number;
+    };
+  } catch {
+    return { ok: false };
+  }
+};
+
 export const generateAiActionAndChat = (
   agentId: string,
   imageDataUrl: string,

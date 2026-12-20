@@ -2,14 +2,12 @@ import { test, expect } from "@playwright/test";
 
 const API_ENDPOINT = "/api/events";
 
-// The SSE test stashes state on `window` for Playwright to read back across
-// page.evaluate / waitForFunction boundaries. This alias names that augmented
-// shape once instead of repeating the intersection cast at every access. It is
-// compile-time only, so referencing it inside browser-context callbacks is fine.
+// The WebSocket test stashes state on `window` for Playwright to read back
+// across page.evaluate / waitForFunction boundaries.
 type TestWindow = Window &
   typeof globalThis & {
-    sseReceivedData?: string[];
-    eventSource?: EventSource;
+    wsReceivedData?: string[];
+    testSocket?: WebSocket;
   };
 
 test.describe("API Robustness - POST /api/events", () => {
@@ -199,79 +197,92 @@ test.describe("API Robustness - POST /api/events - Chat Message Event", () => {
   });
 });
 
-test.describe("API Robustness - GET /api/events SSE", () => {
-  test("should establish SSE connection and receive events", async ({
+test.describe("API Robustness - GET /api/events WebSocket", () => {
+  test("returns 426 for plain HTTP GET without Upgrade: websocket", async ({
+    request,
+  }) => {
+    const res = await request.get(API_ENDPOINT);
+    expect(res.status()).toBe(426);
+  });
+
+  test("establishes hibernatable WebSocket, answers ping/pong, and broadcasts events", async ({
     page,
   }) => {
-    await page.goto("/"); // Go to a page to establish the SSE connection context
+    await page.goto("/");
 
-    // Evaluate in browser context to set up SSE
-    await page.evaluate((apiUrl) => {
-      const eventSource = new EventSource(apiUrl);
-      eventSource.onmessage = (event) => {
-        // Store received data on window for Playwright to access
-        (window as TestWindow).sseReceivedData =
-          (window as TestWindow).sseReceivedData || [];
-        (window as TestWindow).sseReceivedData!.push(event.data);
-      };
-      eventSource.onerror = (err) => {
-        console.error("SSE error:", err);
-        eventSource.close(); // Close on error to prevent infinite retries in test
-      };
-      // Store eventSource on window to close it later if needed
-      (window as TestWindow).eventSource = eventSource;
-    }, API_ENDPOINT);
+    const wsReady = await page.evaluate(async () => {
+      return await new Promise<boolean>((resolve, reject) => {
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(
+          `${proto}//${window.location.host}/api/events?id=ws-test-client`,
+        );
+        (window as TestWindow).wsReceivedData = [];
+        (window as TestWindow).testSocket = ws;
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error("WebSocket open timed out"));
+        }, 5000);
+        ws.onopen = () => {
+          clearTimeout(timer);
+          ws.send("ping");
+          resolve(true);
+        };
+        ws.onmessage = (event) => {
+          (window as TestWindow).wsReceivedData!.push(String(event.data));
+        };
+        ws.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("WebSocket error"));
+        };
+      });
+    });
+    expect(wsReady).toBe(true);
 
-    // Wait a moment for the connection to be established
-    await page.waitForTimeout(500);
+    // Wait for edge auto-response "pong".
+    await page.waitForFunction(
+      () => ((window as TestWindow).wsReceivedData || []).includes("pong"),
+      undefined,
+      { timeout: 5000 },
+    );
 
     const testEvent = {
       type: "chatMessage",
       id: crypto.randomUUID(),
-      userId: "user-sse",
-      text: "SSE Hello",
+      userId: "user-ws",
+      text: "WebSocket Hello",
       timestamp: Date.now(),
     };
 
-    // Send an event using the API
     const postResponse = await page.request.post(API_ENDPOINT, {
       data: testEvent,
     });
     expect(postResponse.ok()).toBeTruthy();
 
-    // Wait for the event to be processed and sent via SSE
-    await page
-      .waitForFunction(
-        (expectedEventId) => {
-          const receivedEvents = (window as TestWindow).sseReceivedData || [];
-          return receivedEvents.some((eventString) => {
-            try {
-              const eventData = JSON.parse(eventString);
-              return eventData.id === expectedEventId;
-            } catch {
-              return false;
-            }
-          });
-        },
-        testEvent.id, // Pass only the ID to the function
-        { timeout: 5000 }, // Adjust timeout as needed
-      )
-      .catch((e) => {
-        console.error("waitForFunction failed:", e);
-        throw e; // Re-throw to fail the test
-      });
-
-    // Read the stash back into Playwright's context and assert on the payload
-    const sseEvents = await page.evaluate(
-      () => (window as TestWindow).sseReceivedData ?? [],
+    await page.waitForFunction(
+      (expectedEventId) => {
+        const received = (window as TestWindow).wsReceivedData || [];
+        return received.some((raw) => {
+          try {
+            return JSON.parse(raw).id === expectedEventId;
+          } catch {
+            return false;
+          }
+        });
+      },
+      testEvent.id,
+      { timeout: 5000 },
     );
-    const receivedEvent = sseEvents.find((e) => e.includes(testEvent.id));
+
+    const wsEvents = await page.evaluate(
+      () => (window as TestWindow).wsReceivedData ?? [],
+    );
+    const receivedEvent = wsEvents.find((e) => e.includes(testEvent.id));
     expect(receivedEvent).toBeDefined();
     if (receivedEvent) {
       expect(JSON.parse(receivedEvent)).toMatchObject({ ...testEvent, v: 1 });
     }
 
-    const hostEventRaw = sseEvents.find((e) => e.includes('"type":"host"'));
+    const hostEventRaw = wsEvents.find((e) => e.includes('"type":"host"'));
     expect(hostEventRaw).toBeDefined();
     if (hostEventRaw) {
       const hostEvent = JSON.parse(hostEventRaw);
@@ -284,9 +295,8 @@ test.describe("API Robustness - GET /api/events SSE", () => {
       });
     }
 
-    // Clean up: Close the SSE connection
     await page.evaluate(() => {
-      (window as TestWindow)?.eventSource?.close();
+      (window as TestWindow).testSocket?.close(1000, "test done");
     });
   });
 });
@@ -427,6 +437,10 @@ test.describe("AI Cost Protection & Access Control", () => {
       data: { token: "wrong-passcode" },
     });
     expect(verifyRes.status()).toBe(401);
+
+    // Owner-only world gather endpoint rejects unauthenticated public callers.
+    const gatherRes = await request.post("/api/world/gather");
+    expect(gatherRes.status()).toBe(401);
   });
 
   test("recognizes BYOK key on status/Gemini routes while rejecting POST /api/tts", async ({
@@ -448,7 +462,7 @@ test.describe("AI Cost Protection & Access Control", () => {
     expect(await ttsRes.json()).toEqual({ ok: false, reason: "unauthorized" });
   });
 
-  test("reports subscribed status on human eyeUpdate heartbeats so half-open SSE self-heals", async ({
+  test("reports subscribed status on REST eyeUpdate for socketless vs connected WebSocket clients", async ({
     request,
     page,
   }) => {
@@ -467,47 +481,40 @@ test.describe("AI Cost Protection & Access Control", () => {
 
     await page.goto("/");
     const liveId = `live_${Date.now()}`;
-    const liveSid = crypto.randomUUID();
-    const subscribedResult = await page.evaluate(
-      async ({ id, sid }) => {
-        return await new Promise<unknown>((resolve, reject) => {
-          const es = new EventSource(
-            `/api/events?id=${encodeURIComponent(id)}&sid=${encodeURIComponent(sid)}`,
-          );
-          const timeout = setTimeout(() => {
-            es.close();
-            reject(new Error("SSE open timed out"));
-          }, 5000);
-          es.onopen = async () => {
-            clearTimeout(timeout);
-            try {
-              const res = await fetch("/api/events", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  type: "eyeUpdate",
-                  id,
-                  p: [1, -11.9, 1],
-                  l: [1, -11.9, -4],
-                  t: Date.now(),
-                }),
-              });
-              const json = await res.json();
-              es.close();
-              await fetch(
-                `/api/events?leave=1&id=${encodeURIComponent(id)}&sid=${encodeURIComponent(sid)}`,
-                { method: "POST" },
-              );
-              resolve(json);
-            } catch (err) {
-              es.close();
-              reject(err);
-            }
-          };
-        });
-      },
-      { id: liveId, sid: liveSid },
-    );
+    const subscribedResult = await page.evaluate(async (id) => {
+      return await new Promise<unknown>((resolve, reject) => {
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(
+          `${proto}//${window.location.host}/api/events?id=${encodeURIComponent(id)}`,
+        );
+        const timeout = setTimeout(() => {
+          ws.close();
+          reject(new Error("WebSocket open timed out"));
+        }, 5000);
+        ws.onopen = async () => {
+          clearTimeout(timeout);
+          try {
+            const res = await fetch("/api/events", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                type: "eyeUpdate",
+                id,
+                p: [1, -11.9, 1],
+                l: [1, -11.9, -4],
+                t: Date.now(),
+              }),
+            });
+            const json = await res.json();
+            ws.close(1000, "test done");
+            resolve(json);
+          } catch (err) {
+            ws.close();
+            reject(err);
+          }
+        };
+      });
+    }, liveId);
     expect(subscribedResult).toEqual({ ok: true, subscribed: true });
   });
 });

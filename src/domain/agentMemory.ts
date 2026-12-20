@@ -2,26 +2,33 @@
 // verbatim for short-term loop breaking while compacting evicted decisions,
 // explored XZ bounds, and salient model notes into a bounded string (<= 400
 // chars) that stays well within the billable /api/ai/decision budget.
-import type { AIAction } from "./aiAction";
+import { z } from "zod";
+
+import { AIActionSchema, type AIAction } from "./aiAction";
 
 export const ACTION_MEMORY_LENGTH = 5;
 export const MEMORY_SUMMARY_MAX_CHARS = 400;
 const MAX_STORED_NOTES = 6;
 
-export interface AgentMemoryState {
-  lastActions: AIAction[];
-  totalDecisions: number;
-  evictedMovesForward: number;
-  evictedMovesBackward: number;
-  evictedTurnsLeft: number;
-  evictedTurnsRight: number;
-  evictedIdle: number;
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  notes: string[];
-}
+const NonNegIntSchema = z.number().int().min(0);
+const NullableCoordSchema = z.number().finite().nullable();
+
+export const AgentMemoryStateSchema = z.object({
+  lastActions: z.array(AIActionSchema).max(ACTION_MEMORY_LENGTH),
+  totalDecisions: NonNegIntSchema,
+  evictedMovesForward: NonNegIntSchema,
+  evictedMovesBackward: NonNegIntSchema,
+  evictedTurnsLeft: NonNegIntSchema,
+  evictedTurnsRight: NonNegIntSchema,
+  evictedIdle: NonNegIntSchema,
+  minX: NullableCoordSchema,
+  maxX: NullableCoordSchema,
+  minZ: NullableCoordSchema,
+  maxZ: NullableCoordSchema,
+  notes: z.array(z.string().max(140)).max(MAX_STORED_NOTES),
+});
+
+export type AgentMemoryState = z.infer<typeof AgentMemoryStateSchema>;
 
 export const createEmptyAgentMemory = (): AgentMemoryState => ({
   lastActions: [],
@@ -31,10 +38,10 @@ export const createEmptyAgentMemory = (): AgentMemoryState => ({
   evictedTurnsLeft: 0,
   evictedTurnsRight: 0,
   evictedIdle: 0,
-  minX: Infinity,
-  maxX: -Infinity,
-  minZ: Infinity,
-  maxZ: -Infinity,
+  minX: null,
+  maxX: null,
+  minZ: null,
+  maxZ: null,
   notes: [],
 });
 
@@ -70,11 +77,13 @@ export const recordAgentDecision = (
     ? { ...prev, notes: [...prev.notes] }
     : createEmptyAgentMemory();
 
+  const rx = Math.round(entry.position[0]);
+  const rz = Math.round(entry.position[1]);
   next.totalDecisions += 1;
-  next.minX = Math.min(next.minX, Math.round(entry.position[0]));
-  next.maxX = Math.max(next.maxX, Math.round(entry.position[0]));
-  next.minZ = Math.min(next.minZ, Math.round(entry.position[1]));
-  next.maxZ = Math.max(next.maxZ, Math.round(entry.position[1]));
+  next.minX = next.minX === null ? rx : Math.min(next.minX, rx);
+  next.maxX = next.maxX === null ? rx : Math.max(next.maxX, rx);
+  next.minZ = next.minZ === null ? rz : Math.min(next.minZ, rz);
+  next.maxZ = next.maxZ === null ? rz : Math.max(next.maxZ, rz);
 
   const combined = [...next.lastActions, entry.action];
   while (combined.length > ACTION_MEMORY_LENGTH) {
@@ -128,7 +137,12 @@ export const formatAgentMemorySummary = (
     parts.push(`Earlier (${evictedTotal}): ${counters.join(", ")}.`);
   }
 
-  if (Number.isFinite(state.minX) && Number.isFinite(state.minZ)) {
+  if (
+    state.minX !== null &&
+    state.maxX !== null &&
+    state.minZ !== null &&
+    state.maxZ !== null
+  ) {
     parts.push(
       `Visited x[${state.minX}..${state.maxX}], z[${state.minZ}..${state.maxZ}].`,
     );

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { AgentMemoryStateSchema } from "./agentMemory";
 import { BoxEventSchema, BoxUpdatePayloadSchema } from "./box";
 import { Vec3Schema, WIRE_FORMAT_VERSION } from "./common";
 import { AIAgentSchema } from "./config";
@@ -54,6 +55,26 @@ export const HostEventSchema = z.object({
 });
 export type HostEventType = z.infer<typeof HostEventSchema>;
 
+// Client → server: advertises whether this active tab is currently eligible
+// to drive the AI loop (visible, unpaused, not idle-paused) so EventHub can
+// hand Host over to a foreground visitor instead of freezing agents.
+export const HostStatusEventSchema = z.object({
+  v: z.literal(WIRE_FORMAT_VERSION).default(WIRE_FORMAT_VERSION),
+  type: z.literal("hostStatus"),
+  aiReady: z.boolean(),
+});
+export type HostStatusEventType = z.infer<typeof HostStatusEventSchema>;
+
+// Host → server → all clients: persists and synchronizes each AI agent's
+// rolling long-term memory across Host handoffs and empty-room restarts.
+export const AgentMemoryEventSchema = z.object({
+  v: z.literal(WIRE_FORMAT_VERSION).default(WIRE_FORMAT_VERSION),
+  type: z.literal("agentMemory"),
+  agentId: z.string().min(1),
+  memory: AgentMemoryStateSchema,
+});
+export type AgentMemoryEventType = z.infer<typeof AgentMemoryEventSchema>;
+
 export const EventSchema = z.discriminatedUnion("type", [
   EyeUpdateSchema,
   EyeLeaveEventSchema,
@@ -61,6 +82,8 @@ export const EventSchema = z.discriminatedUnion("type", [
   BoxEventSchema,
   BoxUpdatePayloadSchema,
   HostEventSchema,
+  HostStatusEventSchema,
+  AgentMemoryEventSchema,
 ]);
 
 export const ValidatedEyeUpdatePayloadSchema = EyeUpdateSchema.refine(

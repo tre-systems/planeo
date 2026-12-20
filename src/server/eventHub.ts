@@ -1,13 +1,18 @@
 // EventHub Durable Object — the single authority for Planeo's shared real-time
-// world. One instance (idFromName("global")) holds every connected client's eye,
-// the physics boxes, and the set of open SSE connections, and broadcasts changes
-// to all subscribers.
+// world. One instance (idFromName("global")) holds every connected client's
+// hibernatable WebSocket, the physics boxes, persistent AI agents + rolling
+// memory, recent chat, once-for-all-clients audio cache, and exact SQLite
+// usage budgets.
 //
 // Bundled by Wrangler (not Vite), so it imports domain schemas from their
 // specific files via relative paths — never "@/domain" or modules that read
 // process.env at load time.
 import { DurableObject } from "cloudflare:workers";
 
+import {
+  AgentMemoryStateSchema,
+  type AgentMemoryState,
+} from "../domain/agentMemory";
 import {
   BoxEventSchema,
   ValidatedBoxUpdatePayloadSchema,
@@ -19,6 +24,7 @@ import {
   ChatMessageEventSchema,
   EventSchema,
   ValidatedEyeUpdatePayloadSchema,
+  type AgentMemoryEventType,
   type ChatMessageEventType,
   type EyeLeaveEventType,
   type EyeUpdateType,
@@ -26,7 +32,6 @@ import {
 import {
   EYE_MAX_AGE_MS,
   EYE_PURGE_INTERVAL_MS,
-  SUBSCRIBER_HEARTBEAT_TIMEOUT_MS,
 } from "../domain/realtimeConstants";
 import { EYE_Y_POSITION } from "../domain/sceneConstants";
 import { log } from "../lib/log";
@@ -41,6 +46,7 @@ import {
   mergeBox,
   mergeEye,
   pickHost,
+  type HostCandidate,
 } from "./eventHubLogic";
 import { tokensEqual } from "./tokenCompare";
 import {
@@ -51,29 +57,21 @@ import {
   synthesizeAuraSpeech,
 } from "./tts";
 
-const encoder = new TextEncoder();
-
-// A consumer that stops reading its SSE stream would otherwise buffer every
-// broadcast in DO memory; past this many unacknowledged writes it is dropped.
-const MAX_PENDING_WRITES = 256;
-
-// After a verified clean-leave beacon, ignore any in-flight trailing eyeUpdate
-// for that clientId for a few seconds so a request sent milliseconds before
-// tab close cannot resurrect a departed eyeball. Cleared immediately on any
-// new SSE stream for that clientId so reconnects re-announce instantly.
-const RECENT_LEAVE_GRACE_MS = 3_000;
-
-type Subscriber = {
-  writer: WritableStreamDefaultWriter<Uint8Array>;
-  clientId: string;
-  streamToken: string | undefined;
-  active: boolean;
-  lastHeartbeatAt: number;
-  pendingWrites: number;
-};
-
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
+const MAX_WS_MESSAGE_BYTES = 16_384;
+
+// Stored directly on each hibernatable WebSocket via serializeAttachment so
+// client identity, Host priority, write authorization, and latest human eye
+// survive Durable Object hibernation wakeups without SQLite writes per frame.
+type WsAttachment = {
+  clientId: string;
+  connectedAt: number;
+  active: boolean;
+  aiReady: boolean;
+  writeAuthorized: boolean;
+  eye?: EyeUpdateType | undefined;
+};
 
 export interface BudgetConsumeOptions {
   kind: "ai" | "tts";
@@ -114,6 +112,12 @@ export type AgentAudioResult =
       reason: "not-found" | "rate-limited" | "invalid-input" | "unavailable";
     };
 
+export interface GatherWorldResult {
+  ok: true;
+  boxes: number;
+  agents: number;
+}
+
 type CachedAudioEntry = {
   audio: Uint8Array;
   mimeType: string;
@@ -123,18 +127,15 @@ type CachedAudioEntry = {
 export class EventHub extends DurableObject<Env> {
   private readonly eyes = new Map<string, EyeUpdateType>();
   private readonly boxes = new Map<string, BoxEventType>();
+  private readonly agentMemories = new Map<string, AgentMemoryState>();
   private readonly recentChat: ChatMessageEventType[] = [];
-  private readonly subs = new Set<Subscriber>();
   private readonly cooldowns = new Map<string, number>();
-  private readonly recentlyLeft = new Map<string, number>();
   private readonly audioCache = new Map<string, CachedAudioEntry>();
   private readonly inFlightAudio = new Map<string, Promise<AgentAudioResult>>();
 
   private boxesInitialized = false;
-
-  // The oldest active connected client is the simulation host (drives the AI
-  // agents and the box physics); re-elected when a client activates or drops.
   private host: string | undefined;
+  private nextConnectOrder = 0;
 
   private readonly numberOfBoxes: number;
   private readonly totalAgents: number;
@@ -151,6 +152,13 @@ export class EventHub extends DurableObject<Env> {
         .slice(0, this.totalAgents)
         .map((a) => a.id),
     );
+
+    // Answer lightweight client "ping" keepalives directly at the Cloudflare
+    // edge without waking the hibernated Durable Object.
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair("ping", "pong"),
+    );
+
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS usage_log (
@@ -168,6 +176,11 @@ export class EventHub extends DurableObject<Env> {
         );
         CREATE TABLE IF NOT EXISTS world_agents (
           id TEXT PRIMARY KEY,
+          state_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_memory (
+          agent_id TEXT PRIMARY KEY,
           state_json TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
@@ -198,6 +211,7 @@ export class EventHub extends DurableObject<Env> {
         );
       }
       this.hydratePersistedWorld();
+      this.restoreHibernatedSockets();
     });
   }
 
@@ -413,6 +427,45 @@ export class EventHub extends DurableObject<Env> {
     return flight;
   }
 
+  // Owner RPC: pull drifted cubes and persistent AI agents back to the gallery
+  // center with zero velocity while preserving chat, memories, and budgets.
+  gatherWorld(): GatherWorldResult {
+    const now = Date.now();
+    const freshBoxes = buildInitialBoxes(this.numberOfBoxes, now);
+    this.boxes.clear();
+    for (const box of freshBoxes) {
+      const rested: BoxEventType = { ...box, lv: [0, 0, 0], av: [0, 0, 0] };
+      this.boxes.set(rested.id, rested);
+      this.persistBox(rested);
+      this.broadcast(rested);
+    }
+    this.boxesInitialized = true;
+
+    const freshAgents = buildAgentSeedEyes(
+      parseAgentsConfig(this.agentsConfig),
+      this.totalAgents,
+      EYE_Y_POSITION,
+      now,
+    );
+    for (const eye of freshAgents) {
+      this.eyes.set(eye.id, eye);
+      this.persistAgent(eye);
+      this.broadcast(eye);
+    }
+
+    if (this.host) {
+      this.broadcast(
+        buildHostEvent(
+          this.host,
+          this.boxes,
+          parseAgentsConfig(this.agentsConfig),
+        ),
+      );
+    }
+
+    return { ok: true, boxes: freshBoxes.length, agents: freshAgents.length };
+  }
+
   private async synthesizeAndStoreAudio(
     msg: ChatMessageEventType,
   ): Promise<AgentAudioResult> {
@@ -519,96 +572,114 @@ export class EventHub extends DurableObject<Env> {
     }
   }
 
+  // --- HTTP & Hibernatable WebSocket entrypoints ---------------------------
+
   async fetch(request: Request): Promise<Response> {
-    if (request.method === "GET") return this.openStream(request);
+    if (request.method === "GET") {
+      if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        return this.openWebSocket(request);
+      }
+      return new Response("Expected Upgrade: websocket", {
+        status: 426,
+        headers: { Upgrade: "websocket" },
+      });
+    }
     if (request.method === "POST") return this.handlePost(request);
     return new Response("Method not allowed", { status: 405 });
   }
 
-  // Periodic housekeeping: drop transient human eyes and unresponsive active
-  // hosts that have gone stale, and send an SSE comment keepalive so broken
-  // downstream sockets surface and drop cleanly. Only reschedule while
-  // subscribers or transient (non-agent) eyes remain so an empty world lets
-  // the Durable Object hibernate at $0.
+  // One-shot cleanup alarm used ONLY when a socketless human eye was injected
+  // via REST POST /api/events. Real WebSocket visitors never schedule periodic
+  // alarms, allowing Cloudflare to hibernate this DO cleanly while idle.
   async alarm(): Promise<void> {
-    this.purgeStale();
-    if (this.subs.size > 0) {
-      // Named `ping` event (not just a `:` comment) so browser EventSource
-      // clients can observe SSE liveness via `addEventListener("ping", ...)`
-      // without triggering `onmessage` JSON parsing, while still flushing a
-      // keepalive frame every 10 s well inside Cloudflare's 100 s idle limit.
-      const ping = encoder.encode("event: ping\ndata: 1\n\n");
-      for (const subscriber of [...this.subs]) {
-        this.writeRaw(subscriber, ping);
-      }
-    }
-    const hasTransientEyes = [...this.eyes.keys()].some(
-      (id) => !this.agentIds.has(id),
-    );
-    if (this.subs.size > 0 || hasTransientEyes) await this.scheduleAlarm();
+    this.purgeStaleSocketlessEyes();
+    await this.scheduleAlarmIfSocketlessEyesExist();
   }
 
-  private async scheduleAlarm(): Promise<void> {
+  private async scheduleAlarmIfSocketlessEyesExist(): Promise<void> {
+    const socketClientIds = this.getConnectedClientIds();
+    const hasSocketlessEye = [...this.eyes.keys()].some(
+      (id) => !this.agentIds.has(id) && !socketClientIds.has(id),
+    );
+    if (!hasSocketlessEye) return;
     const existing = await this.ctx.storage.getAlarm();
     if (existing === null) {
       await this.ctx.storage.setAlarm(Date.now() + EYE_PURGE_INTERVAL_MS);
     }
   }
 
-  // --- SSE subscription -----------------------------------------------------
-
-  private async openStream(request: Request): Promise<Response> {
+  private openWebSocket(request: Request): Response {
     this.initializeBoxes();
     this.seedAgents();
-    this.purgeStale();
+    this.purgeStaleSocketlessEyes();
 
     const url = new URL(request.url);
     // `||` (not `??`): an empty `?id=` must also fall back, or "" becomes a
     // valid client id that can win host election while `if (this.host)`
     // suppresses the broadcast — freezing the simulation for everyone.
     const clientId = url.searchParams.get("id") || crypto.randomUUID();
-    const streamToken = url.searchParams.get("sid") || undefined;
     const active = url.searchParams.get("active") === "1";
-    this.recentlyLeft.delete(clientId);
 
-    const { readable, writable } = new TransformStream<
-      Uint8Array,
-      Uint8Array
-    >();
-    const writer = writable.getWriter();
-    const now = Date.now();
-    const subscriber: Subscriber = {
-      writer,
-      clientId,
-      streamToken,
-      active,
-      lastHeartbeatAt: now,
-      pendingWrites: 0,
-    };
-
-    writer.closed.then(
-      () => this.drop(subscriber),
-      () => this.drop(subscriber),
-    );
-
-    // Replay current world state (eyes, boxes, recent chat) BEFORE host
-    // election so the joining client populates boxStore before any `host`
-    // handoff snapshot arrives. Refresh timestamps on persistent AI agents so
-    // joining clients never sweep them as stale.
-    for (const eye of this.eyes.values()) {
-      this.writeTo(
-        subscriber,
-        this.agentIds.has(eye.id) ? { ...eye, t: now } : eye,
-      );
+    const requiredToken = (this.env.WORLD_WRITE_TOKEN as string) || "";
+    let writeAuthorized = true;
+    if (requiredToken) {
+      const authHeader = request.headers.get("authorization") ?? "";
+      const headerToken = authHeader.startsWith("Bearer ")
+        ? authHeader.slice(7)
+        : undefined;
+      const queryToken = url.searchParams.get("token") ?? undefined;
+      writeAuthorized =
+        tokensEqual(headerToken, requiredToken) ||
+        tokensEqual(queryToken, requiredToken);
     }
-    for (const box of this.boxes.values()) this.writeTo(subscriber, box);
-    for (const chat of this.recentChat) this.writeTo(subscriber, chat);
 
-    this.subs.add(subscriber);
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+
+    this.ctx.acceptWebSocket(server);
+
+    const now = Date.now();
+    // Strictly increasing join timestamp guarantees deterministic oldest-wins
+    // Host ordering even when two sockets connect in the same millisecond.
+    const connectedAt = Math.max(now, this.nextConnectOrder + 1);
+    this.nextConnectOrder = connectedAt;
+
+    const attachment: WsAttachment = {
+      clientId,
+      connectedAt,
+      active,
+      aiReady: true,
+      writeAuthorized,
+    };
+    server.serializeAttachment(attachment);
+
+    // Replay current world state (eyes, boxes, agent memories, recent chat)
+    // BEFORE host election so the joining client populates boxStore and
+    // agentMemoryStore before any `host` handoff snapshot arrives.
+    const socketIds = this.getConnectedClientIds();
+    for (const eye of this.eyes.values()) {
+      const refreshed =
+        this.agentIds.has(eye.id) || socketIds.has(eye.id)
+          ? { ...eye, t: now }
+          : eye;
+      this.sendTo(server, refreshed);
+    }
+    for (const box of this.boxes.values()) this.sendTo(server, box);
+    for (const [agentId, memory] of this.agentMemories) {
+      const memEvent: AgentMemoryEventType = {
+        v: WIRE_FORMAT_VERSION,
+        type: "agentMemory",
+        agentId,
+        memory,
+      };
+      this.sendTo(server, memEvent);
+    }
+    for (const chat of this.recentChat) this.sendTo(server, chat);
+
     const hostChanged = this.electHost();
     if (this.host && !hostChanged) {
-      this.writeTo(
-        subscriber,
+      this.sendTo(
+        server,
         buildHostEvent(
           this.host,
           this.boxes,
@@ -616,82 +687,217 @@ export class EventHub extends DurableObject<Env> {
         ),
       );
     }
-    log.debug("hub", "subscriber added", {
-      subscribers: this.subs.size,
+
+    log.debug("hub", "websocket connected", {
+      sockets: this.ctx.getWebSockets().length,
       host: this.host,
       active,
     });
-    await this.scheduleAlarm();
 
-    request.signal.addEventListener("abort", () => this.drop(subscriber));
-
-    return new Response(readable, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      },
-    });
+    return new Response(null, { status: 101, webSocket: client });
   }
 
-  private writeRaw(subscriber: Subscriber, chunk: Uint8Array): void {
-    if (subscriber.pendingWrites >= MAX_PENDING_WRITES) {
-      log.warn("hub", "subscriber write queue full; dropping", {
-        clientId: subscriber.clientId,
-      });
-      this.drop(subscriber);
+  async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
+    if (typeof message !== "string") return;
+    if (message === "ping") {
+      try {
+        ws.send("pong");
+      } catch {
+        this.handleSocketDisconnect(ws);
+      }
       return;
     }
-    subscriber.pendingWrites++;
-    subscriber.writer.write(chunk).then(
-      () => subscriber.pendingWrites--,
-      () => this.drop(subscriber),
-    );
+    if (message.length > MAX_WS_MESSAGE_BYTES) return;
+
+    const attachment = this.getAttachment(ws);
+    if (!attachment) return;
+
+    let payload: unknown;
+    try {
+      payload = JSON.parse(message);
+    } catch {
+      return;
+    }
+
+    const parsed = EventSchema.safeParse(payload);
+    if (!parsed.success) return;
+
+    const event = parsed.data;
+
+    if (event.type === "hostStatus") {
+      if (attachment.aiReady !== event.aiReady) {
+        attachment.aiReady = event.aiReady;
+        ws.serializeAttachment(attachment);
+        this.electHost();
+      }
+      return;
+    }
+
+    if (!attachment.writeAuthorized) return;
+
+    if (event.type === "eyeUpdate") {
+      const validated = ValidatedEyeUpdatePayloadSchema.safeParse(event);
+      if (!validated.success) return;
+
+      const isAgent = this.agentIds.has(validated.data.id);
+      // Prevent one browser socket from spoofing another human visitor's id.
+      if (!isAgent && validated.data.id !== attachment.clientId) return;
+
+      const merged = this.setEye(
+        validated.data.id,
+        validated.data.p,
+        validated.data.l,
+        validated.data.name,
+      );
+      if (!isAgent) {
+        const newlyActive = !attachment.active;
+        attachment.active = true;
+        if (merged) attachment.eye = merged;
+        ws.serializeAttachment(attachment);
+        if (newlyActive) this.electHost();
+      }
+    } else if (event.type === "boxUpdate") {
+      const validated = ValidatedBoxUpdatePayloadSchema.safeParse(event);
+      if (!validated.success) return;
+      this.setBox(
+        validated.data.id,
+        validated.data.p,
+        validated.data.o,
+        validated.data.lv,
+        validated.data.av,
+      );
+    } else if (event.type === "chatMessage") {
+      this.recordChatMessage(event);
+      this.broadcast(event);
+    } else if (event.type === "agentMemory") {
+      if (!this.agentIds.has(event.agentId)) return;
+      this.recordAgentMemory(event.agentId, event.memory);
+      this.broadcast(event);
+    }
   }
 
-  private writeTo(subscriber: Subscriber, msg: unknown): void {
-    this.writeRaw(
-      subscriber,
-      encoder.encode(`data:${JSON.stringify(msg)}\n\n`),
-    );
+  async webSocketClose(
+    ws: WebSocket,
+    code: number,
+    reason: string,
+  ): Promise<void> {
+    this.handleSocketDisconnect(ws);
+    const safeCode =
+      code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    try {
+      ws.close(safeCode, reason);
+    } catch {
+      // Socket is already closing/closed.
+    }
   }
 
-  private drop(subscriber: Subscriber): void {
-    if (!this.subs.delete(subscriber)) return;
-    subscriber.writer.close().catch(() => {});
+  async webSocketError(ws: WebSocket): Promise<void> {
+    this.handleSocketDisconnect(ws);
+    try {
+      ws.close(1011, "Socket error");
+    } catch {
+      // Socket is already closing/closed.
+    }
+  }
 
-    // Only remove the departing client's eyeball when no other live stream
+  private getAttachment(ws: WebSocket): WsAttachment | null {
+    try {
+      const raw = ws.deserializeAttachment() as WsAttachment | null;
+      if (raw && typeof raw.clientId === "string" && raw.clientId.length > 0) {
+        return raw;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private getConnectedClientIds(excludeWs?: WebSocket): Set<string> {
+    const ids = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      const att = this.getAttachment(ws);
+      if (att) ids.add(att.clientId);
+    }
+    return ids;
+  }
+
+  private getHostCandidates(excludeWs?: WebSocket): HostCandidate[] {
+    const candidates: HostCandidate[] = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      const att = this.getAttachment(ws);
+      if (!att) continue;
+      candidates.push({
+        clientId: att.clientId,
+        active: att.active,
+        aiReady: att.aiReady,
+        connectedAt: att.connectedAt,
+      });
+    }
+    return candidates;
+  }
+
+  private sendTo(ws: WebSocket, msg: unknown): void {
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      this.handleSocketDisconnect(ws);
+    }
+  }
+
+  private broadcast(msg: unknown, excludeWs?: WebSocket): void {
+    const text = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === excludeWs) continue;
+      try {
+        ws.send(text);
+      } catch {
+        this.handleSocketDisconnect(ws);
+      }
+    }
+  }
+
+  private handleSocketDisconnect(ws: WebSocket): void {
+    const attachment = this.getAttachment(ws);
+    if (!attachment) {
+      this.electHost(ws);
+      return;
+    }
+
+    // Only remove the departing client's eyeball when no other open socket
     // shares the same clientId (avoids deleting on a rapid reconnect race) and
     // never remove persistent AI agents.
-    const stillConnected = [...this.subs].some(
-      (s) => s.clientId === subscriber.clientId,
+    const stillConnected = this.getConnectedClientIds(ws).has(
+      attachment.clientId,
     );
     if (
       !stillConnected &&
-      !this.agentIds.has(subscriber.clientId) &&
-      this.eyes.delete(subscriber.clientId)
+      !this.agentIds.has(attachment.clientId) &&
+      this.eyes.delete(attachment.clientId)
     ) {
       const leave: EyeLeaveEventType = {
         v: WIRE_FORMAT_VERSION,
         type: "eyeLeave",
-        id: subscriber.clientId,
+        id: attachment.clientId,
       };
-      this.broadcast(leave);
+      this.broadcast(leave, ws);
     }
 
-    log.debug("hub", "subscriber dropped", { subscribers: this.subs.size });
-    this.electHost();
+    log.debug("hub", "websocket disconnected", {
+      clientId: attachment.clientId,
+      remaining: Math.max(0, this.ctx.getWebSockets().length - 1),
+    });
+    this.electHost(ws);
   }
 
-  private broadcast(msg: unknown): void {
-    const chunk = encoder.encode(`data:${JSON.stringify(msg)}\n\n`);
-    for (const subscriber of [...this.subs]) this.writeRaw(subscriber, chunk);
-  }
-
-  // Elect the oldest *active* connected client as host (falling back to the
-  // oldest connected client when nobody has entered yet); broadcast on change.
-  private electHost(): boolean {
-    const newHost = pickHost(this.subs);
+  // Elect the highest-priority host (oldest active & AI-ready socket, falling
+  // back to oldest active, then oldest connected) and broadcast on change.
+  private electHost(excludeWs?: WebSocket): boolean {
+    const newHost = pickHost(this.getHostCandidates(excludeWs));
     if (newHost !== this.host) {
       this.host = newHost;
       if (this.host) {
@@ -701,6 +907,7 @@ export class EventHub extends DurableObject<Env> {
             this.boxes,
             parseAgentsConfig(this.agentsConfig),
           ),
+          excludeWs,
         );
       }
       return true;
@@ -708,67 +915,9 @@ export class EventHub extends DurableObject<Env> {
     return false;
   }
 
-  private markClientActive(clientId: string): boolean {
-    const now = Date.now();
-    let matched = false;
-    let promoted = false;
-    for (const sub of this.subs) {
-      if (sub.clientId === clientId) {
-        matched = true;
-        sub.lastHeartbeatAt = now;
-        if (!sub.active) {
-          sub.active = true;
-          promoted = true;
-        }
-      }
-    }
-    if (promoted) this.electHost();
-    return matched;
-  }
-
-  // --- POST: ingest client/AI events ---------------------------------------
+  // --- POST: REST event ingestion (server AI broadcasts & external tests) ---
 
   private async handlePost(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    // Authenticated clean-leave beacon from a closing/disconnecting browser
-    // tab. Requires matching the exact per-stream `sid` secret sent when the
-    // SSE stream opened so nobody can disconnect another visitor.
-    if (url.searchParams.get("leave") === "1") {
-      const leaveId = url.searchParams.get("id") ?? "";
-      const leaveSid = url.searchParams.get("sid") ?? "";
-      let matched = false;
-      if (leaveId && leaveSid) {
-        for (const sub of [...this.subs]) {
-          if (
-            sub.clientId === leaveId &&
-            sub.streamToken &&
-            tokensEqual(sub.streamToken, leaveSid)
-          ) {
-            matched = true;
-            this.drop(sub);
-          }
-        }
-        if (matched && ![...this.subs].some((s) => s.clientId === leaveId)) {
-          const now = Date.now();
-          this.recentlyLeft.set(leaveId, now);
-          if (this.recentlyLeft.size > 64) {
-            for (const [id, ts] of this.recentlyLeft) {
-              if (now - ts >= RECENT_LEAVE_GRACE_MS) {
-                this.recentlyLeft.delete(id);
-              }
-            }
-          }
-        }
-      }
-      log.debug("hub", "leave beacon processed", {
-        leaveId,
-        matched,
-        subscribers: this.subs.size,
-      });
-      return Response.json({ ok: true });
-    }
-    // Optional write gate: with WORLD_WRITE_TOKEN set, only bearers may post
-    // events — everyone else stays a read-only spectator on the SSE stream.
     const requiredToken = (this.env.WORLD_WRITE_TOKEN as string) || "";
     if (requiredToken) {
       const auth = request.headers.get("authorization") ?? "";
@@ -803,30 +952,18 @@ export class EventHub extends DurableObject<Env> {
           { status: 400 },
         );
       }
-      // A human posting their first eyeUpdate has dismissed StartOverlay and
-      // mounted the 3D scene — mark them active so they win host over any idle
-      // pre-start tabs. Ignore stale in-flight eyeUpdates that arrive right
-      // after a verified clean-leave beacon so departed eyeballs don't bounce
-      // back as ghosts.
-      let subscribed: boolean | undefined;
-      if (!this.agentIds.has(validated.data.id)) {
-        const leftAt = this.recentlyLeft.get(validated.data.id);
-        if (leftAt !== undefined) {
-          if (Date.now() - leftAt < RECENT_LEAVE_GRACE_MS) {
-            return Response.json({ ok: true, subscribed: false });
-          }
-          this.recentlyLeft.delete(validated.data.id);
-        }
-        subscribed = this.markClientActive(validated.data.id);
-      }
-      this.setEye(
+      const merged = this.setEye(
         validated.data.id,
         validated.data.p,
         validated.data.l,
         validated.data.name,
       );
-      if (subscribed !== undefined) {
-        return Response.json({ ok: true, subscribed });
+      if (!this.agentIds.has(validated.data.id)) {
+        const connected = this.syncRestEyeToSocket(validated.data.id, merged);
+        if (!connected) {
+          await this.scheduleAlarmIfSocketlessEyesExist();
+        }
+        return Response.json({ ok: true, subscribed: connected });
       }
     } else if (event.type === "chatMessage") {
       this.recordChatMessage(event);
@@ -846,9 +983,14 @@ export class EventHub extends DurableObject<Env> {
         validated.data.lv,
         validated.data.av,
       );
+    } else if (event.type === "agentMemory") {
+      if (!this.agentIds.has(event.agentId)) {
+        return Response.json({ error: "Unknown agentId" }, { status: 400 });
+      }
+      this.recordAgentMemory(event.agentId, event.memory);
+      this.broadcast(event);
     } else {
-      // "box", "host", and "eyeLeave" are server → client only; accepting them
-      // silently would hide client protocol drift.
+      // "box", "host", "eyeLeave", and "hostStatus" are not accepted via REST POST.
       return Response.json(
         { error: "Unsupported event type" },
         { status: 400 },
@@ -858,6 +1000,27 @@ export class EventHub extends DurableObject<Env> {
     return Response.json({ ok: true });
   }
 
+  private syncRestEyeToSocket(
+    clientId: string,
+    eye: EyeUpdateType | null,
+  ): boolean {
+    let matched = false;
+    let newlyActive = false;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(ws);
+      if (!att || att.clientId !== clientId) continue;
+      matched = true;
+      if (!att.active) {
+        att.active = true;
+        newlyActive = true;
+      }
+      if (eye) att.eye = eye;
+      ws.serializeAttachment(att);
+    }
+    if (newlyActive) this.electHost();
+    return matched;
+  }
+
   // --- State mutations + SQLite persistence --------------------------------
 
   private setEye(
@@ -865,14 +1028,15 @@ export class EventHub extends DurableObject<Env> {
     p: Vec3 | undefined,
     l: Vec3 | undefined,
     name: string | undefined,
-  ): void {
+  ): EyeUpdateType | null {
     const msg = mergeEye(this.eyes.get(id), { id, p, l, name }, Date.now());
-    if (!msg) return;
+    if (!msg) return null;
     this.eyes.set(id, msg);
     if (this.agentIds.has(id)) {
       this.persistAgent(msg);
     }
     this.broadcast(msg);
+    return msg;
   }
 
   private setBox(
@@ -887,6 +1051,23 @@ export class EventHub extends DurableObject<Env> {
     this.boxes.set(id, msg);
     this.persistBox(msg);
     this.broadcast(msg);
+  }
+
+  private recordAgentMemory(agentId: string, memory: AgentMemoryState): void {
+    this.agentMemories.set(agentId, memory);
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO agent_memory (agent_id, state_json, updated_at) VALUES (?, ?, ?)",
+        agentId,
+        JSON.stringify(memory),
+        Date.now(),
+      );
+    } catch (error) {
+      log.warn("hub", "Failed to persist agent memory", {
+        agentId,
+        error: String(error),
+      });
+    }
   }
 
   private recordChatMessage(msg: ChatMessageEventType): void {
@@ -951,7 +1132,6 @@ export class EventHub extends DurableObject<Env> {
         try {
           const parsed = BoxEventSchema.safeParse(JSON.parse(row.state_json));
           if (parsed.success) {
-            // Reset stale velocities on cold start while keeping resting poses.
             this.boxes.set(parsed.data.id, {
               ...parsed.data,
               lv: [0, 0, 0],
@@ -976,6 +1156,25 @@ export class EventHub extends DurableObject<Env> {
           );
           if (parsed.success && this.agentIds.has(parsed.data.id)) {
             this.eyes.set(parsed.data.id, { ...parsed.data, t: now });
+          }
+        } catch {
+          // Ignore malformed persisted row.
+        }
+      }
+
+      const memoryRows = this.ctx.storage.sql
+        .exec<{ agent_id: string; state_json: string }>(
+          "SELECT agent_id, state_json FROM agent_memory",
+        )
+        .toArray();
+      for (const row of memoryRows) {
+        if (!this.agentIds.has(row.agent_id)) continue;
+        try {
+          const parsed = AgentMemoryStateSchema.safeParse(
+            JSON.parse(row.state_json),
+          );
+          if (parsed.success) {
+            this.agentMemories.set(row.agent_id, parsed.data);
           }
         } catch {
           // Ignore malformed persisted row.
@@ -1008,25 +1207,34 @@ export class EventHub extends DurableObject<Env> {
     }
   }
 
-  private purgeStale(): void {
+  // Reconstruct connected human eyeballs, connection order counter, and active
+  // host from Hibernatable WebSocket attachments after DO wakeups.
+  private restoreHibernatedSockets(): void {
     const now = Date.now();
-    // Drop any active subscriber whose eye keepalive stopped arriving past
-    // SUBSCRIBER_HEARTBEAT_TIMEOUT_MS (75 s — above Chrome/Brave's 60 s
-    // background-tab timer throttle, yet still reaping abrupt Wi-Fi drops) so
-    // a zombie socket can never hold the Host role indefinitely.
-    for (const sub of [...this.subs]) {
-      if (
-        sub.active &&
-        now - sub.lastHeartbeatAt > SUBSCRIBER_HEARTBEAT_TIMEOUT_MS
-      ) {
-        this.drop(sub);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(ws);
+      if (!att) continue;
+      if (att.connectedAt > this.nextConnectOrder) {
+        this.nextConnectOrder = att.connectedAt;
       }
+      if (att.eye && !this.agentIds.has(att.clientId)) {
+        this.eyes.set(att.clientId, { ...att.eye, t: now });
+      }
+    }
+    this.host = pickHost(this.getHostCandidates());
+  }
+
+  private purgeStaleSocketlessEyes(): void {
+    const now = Date.now();
+    const protectedIds = new Set<string>(this.agentIds);
+    for (const id of this.getConnectedClientIds()) {
+      protectedIds.add(id);
     }
     for (const id of findStaleEyeIds(
       this.eyes,
       now,
       EYE_MAX_AGE_MS,
-      this.agentIds,
+      protectedIds,
     )) {
       this.eyes.delete(id);
       const leave: EyeLeaveEventType = {

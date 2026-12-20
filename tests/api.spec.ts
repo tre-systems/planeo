@@ -227,7 +227,7 @@ test.describe("API Robustness - GET /api/events SSE", () => {
 
     const testEvent = {
       type: "chatMessage",
-      id: "f47ac10b-58cc-4372-a567-0e02b2c3d482",
+      id: crypto.randomUUID(),
       userId: "user-sse",
       text: "SSE Hello",
       timestamp: Date.now(),

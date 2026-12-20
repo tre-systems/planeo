@@ -1,4 +1,26 @@
-export const StartOverlay = ({ onStart }: { onStart: () => void }) => {
+import React, { useId, useState } from "react";
+
+import { MAX_DISPLAY_NAME_LENGTH } from "@/lib/eyeAppearance";
+
+interface StartOverlayProps {
+  initialName: string;
+  placeholderId: string;
+  onStart: (chosenName: string) => void;
+}
+
+export const StartOverlay = ({
+  initialName,
+  placeholderId,
+  onStart,
+}: StartOverlayProps) => {
+  const [nameDraft, setNameDraft] = useState(initialName);
+  const nameInputId = useId();
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    onStart(nameDraft);
+  };
+
   return (
     <section className="start-overlay" aria-labelledby="planeo-title">
       <div className="start-grid-backdrop" aria-hidden="true" />
@@ -8,24 +30,40 @@ export const StartOverlay = ({ onStart }: { onStart: () => void }) => {
           Planeo
         </h1>
         <p className="start-description">
-          Step into a shared neon-grid space where floating AI agents see the
-          world through their own eyes, push art cubes, and talk with you in
-          real time.
+          Step into a shared neon-grid space where floating AI agents and human
+          visitors see each other through their own eyes, push art cubes, and
+          talk in real time.
         </p>
         <ul className="start-chips" aria-label="World capabilities">
-          <li className="start-chip">SSE + Durable Object Sync</li>
-          <li className="start-chip">Vision Agents · Orion &amp; Nova</li>
+          <li className="start-chip">SSE + Persistent Durable Object</li>
+          <li className="start-chip">Workers AI · Gemma 4</li>
           <li className="start-chip">Rapier Physics</li>
-          <li className="start-chip">Chirp3 Voice</li>
+          <li className="start-chip">Shared Eyeball Presence</li>
         </ul>
-        <div className="start-actions">
-          <button type="button" className="start-btn" onClick={onStart}>
+        <form className="start-actions" onSubmit={handleSubmit}>
+          <div className="start-name-field">
+            <label htmlFor={nameInputId} className="start-name-label">
+              Nickname <span className="start-name-optional">(optional)</span>
+            </label>
+            <input
+              id={nameInputId}
+              className="chat-input start-name-input"
+              type="text"
+              maxLength={MAX_DISPLAY_NAME_LENGTH}
+              autoComplete="nickname"
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              placeholder={`Anonymous (${placeholderId})`}
+            />
+          </div>
+          <button type="submit" className="start-btn">
             Click to Start
           </button>
           <p className="start-audio-note">
-            Starting unlocks browser audio so you can hear the agents speak.
+            Starting enters the shared world as an eyeball and unlocks browser
+            audio so you can hear the agents speak.
           </p>
-        </div>
+        </form>
         <div className="start-controls" aria-label="Movement controls">
           <span className="start-control-item">
             <kbd className="keycap">W</kbd>

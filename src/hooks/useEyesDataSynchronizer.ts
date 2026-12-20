@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { TextureLoader, ShaderMaterial, Texture } from "three";
+import { TextureLoader, Texture } from "three";
 
 import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import { EyeUpdateType } from "@/domain/event";
@@ -7,34 +7,10 @@ import {
   EYE_MAX_AGE_MS,
   EYE_PURGE_INTERVAL_MS,
 } from "@/domain/realtimeConstants";
+import { createEyeShaderMaterial, EYE_TEXTURE_PATH } from "@/lib/eyeMaterial";
 import { log } from "@/lib/log";
 import { useEyesStore } from "@/stores/eyesStore";
 import { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
-
-// Shader/texture for the eye material (cloned per eye in eyesStore.syncEyes).
-const EYE_TEXTURE_PATH = "/eye.jpg";
-
-const vertexShader = `
-  precision mediump float;
-  varying vec3 vNormal;
-  void main() {
-    vNormal = normal;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const fragmentShader = `
-  precision mediump float;
-  uniform sampler2D tex;
-  uniform float uOpacity;
-  varying vec3 vNormal;
-  void main() {
-    vec2 uv = normalize(vNormal).xy * 0.5 + 0.5;
-    vec3 color = texture2D(tex, uv).rgb;
-    if (vNormal.z < -0.85) color = vec3(0.777, 0.74, 0.74); // iris
-    gl_FragColor = vec4(color, uOpacity);
-  }
-`;
 
 export const useEyesDataSynchronizer = (myId: string) => {
   const rawEyesData = useRawEyeEventStore((state) => state.eyes);
@@ -66,15 +42,7 @@ export const useEyesDataSynchronizer = (myId: string) => {
 
   const baseShaderMaterial = useMemo(() => {
     if (!eyeTexture) return null;
-    return new ShaderMaterial({
-      uniforms: {
-        tex: { value: eyeTexture },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader,
-      fragmentShader,
-      transparent: true,
-    });
+    return createEyeShaderMaterial(eyeTexture, [1, 1, 1], 1.0);
   }, [eyeTexture]);
 
   useEffect(() => {

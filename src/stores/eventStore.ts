@@ -24,12 +24,28 @@ import { useRawEyeEventStore } from "./rawEyeEventStore";
 
 // Delay before rebuilding a CLOSED EventSource (one that gave up retrying).
 const RECONNECT_DELAY_MS = 3000;
-// The id used for the current connection: reconnects reuse it, and inbound
-// chat is filtered against it so our own echoed messages aren't re-added.
+// The id and per-stream secret used for the current connection: reconnects
+// reuse clientId and mint a fresh streamToken so leave beacons can only close
+// the caller's own stream.
 let lastClientId: string | undefined;
+let activeStreamToken: string | undefined;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+const sendLeaveBeacon = (clientId: string, streamToken: string): void => {
+  const url = `/api/events?leave=1&id=${encodeURIComponent(clientId)}&sid=${encodeURIComponent(streamToken)}`;
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.sendBeacon === "function" &&
+    navigator.sendBeacon(url)
+  ) {
+    return;
+  }
+  void fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+};
 
 interface EventStoreState {
   isConnected: boolean;
+  connectedAt: number;
   hostId: string | null;
   agents: AIAgent[];
   eventSourceInstance: EventSource | null;
@@ -83,29 +99,50 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
 
     return {
       isConnected: false,
+      connectedAt: Date.now(),
       hostId: null,
       agents: getAIAgents(),
       eventSourceInstance: null,
 
       connect: (myId: string) => {
         if (get().eventSourceInstance || get().isConnected) return;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         lastClientId = myId;
+        const streamToken = crypto.randomUUID();
+        activeStreamToken = streamToken;
         const es = new EventSource(
-          `/api/events?id=${encodeURIComponent(myId)}`,
+          `/api/events?id=${encodeURIComponent(myId)}&sid=${encodeURIComponent(streamToken)}`,
         );
-        set({ eventSourceInstance: es, isConnected: false });
+        set({
+          eventSourceInstance: es,
+          isConnected: false,
+          connectedAt: Date.now(),
+        });
 
         es.onopen = () => {
-          set({ isConnected: true });
+          set({ isConnected: true, connectedAt: Date.now() });
         };
         es.onmessage = (event: MessageEvent) => get()._handleMessage(event);
         es.onerror = (event: Event) => get()._handleError(event);
       },
 
       disconnect: () => {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         const es = get().eventSourceInstance;
         if (es) {
+          const idToLeave = lastClientId;
+          const tokenToLeave = activeStreamToken;
+          activeStreamToken = undefined;
           es.close();
+          if (idToLeave && tokenToLeave) {
+            sendLeaveBeacon(idToLeave, tokenToLeave);
+          }
           set({
             eventSourceInstance: null,
             isConnected: false,
@@ -172,10 +209,16 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
           const data = parsedEvent.data;
           if (data.type === "eyeUpdate") {
             useRawEyeEventStore.getState().setEye(data);
+          } else if (data.type === "eyeLeave") {
+            useRawEyeEventStore.getState().removeEye(data.id);
           } else if (data.type === "chatMessage") {
-            // Our own messages were added locally on send; skip the echo.
-            if (data.userId !== lastClientId) {
-              useCommunicationStore.getState().addMessage(data);
+            // Our own live messages were added locally on send; communicationStore
+            // also deduplicates by id across reconnect replays. Mark messages
+            // predating our connection as replay so joiners aren't hit with
+            // unread badge spam or overlapping historical TTS.
+            const isReplay = data.timestamp < get().connectedAt - 1500;
+            if (data.userId !== lastClientId || isReplay) {
+              useCommunicationStore.getState().addMessage(data, { isReplay });
             }
           } else if (data.type === "box") {
             useBoxStore.getState().handleBoxEvent(data);
@@ -216,7 +259,10 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
         });
         if (closed && lastClientId) {
           const myId = lastClientId;
-          setTimeout(() => get().connect(myId), RECONNECT_DELAY_MS);
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            get().connect(myId);
+          }, RECONNECT_DELAY_MS);
         }
       },
     };

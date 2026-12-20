@@ -12,7 +12,7 @@ import {
   AGENT_VIEW_WIDTH as CAPTURE_WIDTH,
   AGENT_VIEW_HEIGHT as CAPTURE_HEIGHT,
 } from "@/domain/realtimeConstants";
-import { EYE_Y_POSITION } from "@/domain/sceneConstants";
+import { EYE_Y_POSITION, LOCAL_AVATAR_LAYER } from "@/domain/sceneConstants";
 import { fetchAiStatus, generateAiActionAndChat } from "@/lib/aiClient";
 import { postWorldEvent } from "@/lib/eventEgress";
 import { log } from "@/lib/log";
@@ -79,6 +79,9 @@ export const useAIAgentController = (myId: string) => {
           1000,
         );
         cam.position.y = EYE_Y_POSITION;
+        // Enable layer 1 so Orion & Nova see the Host's local avatar eyeball
+        // (hidden from the Host's own layer-0 first-person camera).
+        cam.layers.enable(LOCAL_AVATAR_LAYER);
         aiCameraRefs.current[agent.id] = cam;
       }
       if (!aiRenderTargetRefs.current[agent.id]) {

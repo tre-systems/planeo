@@ -9,13 +9,18 @@
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  BoxEventSchema,
   ValidatedBoxUpdatePayloadSchema,
   type BoxEventType,
 } from "../domain/box";
+import { WIRE_FORMAT_VERSION, type Vec3 } from "../domain/common";
 import { parseAgentsConfig, parseConfigInt } from "../domain/config";
 import {
+  ChatMessageEventSchema,
   EventSchema,
   ValidatedEyeUpdatePayloadSchema,
+  type ChatMessageEventType,
+  type EyeLeaveEventType,
   type EyeUpdateType,
 } from "../domain/event";
 import {
@@ -26,6 +31,7 @@ import { EYE_Y_POSITION } from "../domain/sceneConstants";
 import { log } from "../lib/log";
 
 import {
+  MAX_PERSISTED_CHAT_MESSAGES,
   buildAgentSeedEyes,
   buildHostEvent,
   buildInitialBoxes,
@@ -36,8 +42,6 @@ import {
 } from "./eventHubLogic";
 import { tokensEqual } from "./tokenCompare";
 
-import type { Vec3 } from "../domain/common";
-
 const encoder = new TextEncoder();
 
 // A consumer that stops reading its SSE stream would otherwise buffer every
@@ -47,6 +51,9 @@ const MAX_PENDING_WRITES = 256;
 type Subscriber = {
   writer: WritableStreamDefaultWriter<Uint8Array>;
   clientId: string;
+  streamToken: string | undefined;
+  active: boolean;
+  lastHeartbeatAt: number;
   pendingWrites: number;
 };
 
@@ -82,24 +89,31 @@ export interface BudgetStatusSnapshot {
 export class EventHub extends DurableObject<Env> {
   private readonly eyes = new Map<string, EyeUpdateType>();
   private readonly boxes = new Map<string, BoxEventType>();
+  private readonly recentChat: ChatMessageEventType[] = [];
   private readonly subs = new Set<Subscriber>();
   private readonly cooldowns = new Map<string, number>();
 
   private boxesInitialized = false;
 
-  // The oldest connected client is the simulation host (drives the AI agents
-  // and the box physics); re-elected when it disconnects.
+  // The oldest active connected client is the simulation host (drives the AI
+  // agents and the box physics); re-elected when a client activates or drops.
   private host: string | undefined;
 
   private readonly numberOfBoxes: number;
   private readonly totalAgents: number;
   private readonly agentsConfig: string | undefined;
+  private readonly agentIds: Set<string>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.numberOfBoxes = parseConfigInt(env.NUMBER_OF_BOXES, 5);
     this.totalAgents = parseConfigInt(env.TOTAL_AGENTS, 0);
     this.agentsConfig = env.AI_AGENTS_CONFIG || undefined;
+    this.agentIds = new Set(
+      parseAgentsConfig(this.agentsConfig)
+        .slice(0, this.totalAgents)
+        .map((a) => a.id),
+    );
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS usage_log (
@@ -110,6 +124,23 @@ export class EventHub extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS idx_usage_log_kind_ts
           ON usage_log(kind, ts);
+        CREATE TABLE IF NOT EXISTS world_boxes (
+          id TEXT PRIMARY KEY,
+          state_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS world_agents (
+          id TEXT PRIMARY KEY,
+          state_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS chat_history (
+          id TEXT PRIMARY KEY,
+          msg_json TEXT NOT NULL,
+          ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_history_ts
+          ON chat_history(ts);
       `);
       // Safe online migration for live DOs created before the `neurons` column.
       const columns = this.ctx.storage.sql
@@ -120,6 +151,7 @@ export class EventHub extends DurableObject<Env> {
           "ALTER TABLE usage_log ADD COLUMN neurons REAL NOT NULL DEFAULT 0",
         );
       }
+      this.hydratePersistedWorld();
     });
   }
 
@@ -298,10 +330,23 @@ export class EventHub extends DurableObject<Env> {
     return new Response("Method not allowed", { status: 405 });
   }
 
-  // Periodic housekeeping: drop eyes that have gone stale.
+  // Periodic housekeeping: drop transient human eyes and unresponsive active
+  // hosts that have gone stale, and send an SSE comment keepalive so broken
+  // downstream sockets surface and drop cleanly. Only reschedule while
+  // subscribers or transient (non-agent) eyes remain so an empty world lets
+  // the Durable Object hibernate at $0.
   async alarm(): Promise<void> {
     this.purgeStale();
-    if (this.subs.size > 0 || this.eyes.size > 0) await this.scheduleAlarm();
+    if (this.subs.size > 0) {
+      const ping = encoder.encode(": keepalive\n\n");
+      for (const subscriber of [...this.subs]) {
+        this.writeRaw(subscriber, ping);
+      }
+    }
+    const hasTransientEyes = [...this.eyes.keys()].some(
+      (id) => !this.agentIds.has(id),
+    );
+    if (this.subs.size > 0 || hasTransientEyes) await this.scheduleAlarm();
   }
 
   private async scheduleAlarm(): Promise<void> {
@@ -318,32 +363,50 @@ export class EventHub extends DurableObject<Env> {
     this.seedAgents();
     this.purgeStale();
 
+    const url = new URL(request.url);
     // `||` (not `??`): an empty `?id=` must also fall back, or "" becomes a
     // valid client id that can win host election while `if (this.host)`
     // suppresses the broadcast — freezing the simulation for everyone.
-    const clientId =
-      new URL(request.url).searchParams.get("id") || crypto.randomUUID();
+    const clientId = url.searchParams.get("id") || crypto.randomUUID();
+    const streamToken = url.searchParams.get("sid") || undefined;
+    const active = url.searchParams.get("active") === "1";
+
     const { readable, writable } = new TransformStream<
       Uint8Array,
       Uint8Array
     >();
+    const writer = writable.getWriter();
+    const now = Date.now();
     const subscriber: Subscriber = {
-      writer: writable.getWriter(),
+      writer,
       clientId,
+      streamToken,
+      active,
+      lastHeartbeatAt: now,
       pendingWrites: 0,
     };
-    this.subs.add(subscriber);
-    this.electHost();
-    log.debug("hub", "subscriber added", {
-      subscribers: this.subs.size,
-      host: this.host,
-    });
-    await this.scheduleAlarm();
 
-    // Replay current world state + the current host to the new subscriber.
-    for (const eye of this.eyes.values()) this.writeTo(subscriber, eye);
+    writer.closed.then(
+      () => this.drop(subscriber),
+      () => this.drop(subscriber),
+    );
+
+    // Replay current world state (eyes, boxes, recent chat) BEFORE host
+    // election so the joining client populates boxStore before any `host`
+    // handoff snapshot arrives. Refresh timestamps on persistent AI agents so
+    // joining clients never sweep them as stale.
+    for (const eye of this.eyes.values()) {
+      this.writeTo(
+        subscriber,
+        this.agentIds.has(eye.id) ? { ...eye, t: now } : eye,
+      );
+    }
     for (const box of this.boxes.values()) this.writeTo(subscriber, box);
-    if (this.host) {
+    for (const chat of this.recentChat) this.writeTo(subscriber, chat);
+
+    this.subs.add(subscriber);
+    const hostChanged = this.electHost();
+    if (this.host && !hostChanged) {
       this.writeTo(
         subscriber,
         buildHostEvent(
@@ -353,6 +416,12 @@ export class EventHub extends DurableObject<Env> {
         ),
       );
     }
+    log.debug("hub", "subscriber added", {
+      subscribers: this.subs.size,
+      host: this.host,
+      active,
+    });
+    await this.scheduleAlarm();
 
     request.signal.addEventListener("abort", () => this.drop(subscriber));
 
@@ -365,7 +434,7 @@ export class EventHub extends DurableObject<Env> {
     });
   }
 
-  private writeTo(subscriber: Subscriber, msg: unknown): void {
+  private writeRaw(subscriber: Subscriber, chunk: Uint8Array): void {
     if (subscriber.pendingWrites >= MAX_PENDING_WRITES) {
       log.warn("hub", "subscriber write queue full; dropping", {
         clientId: subscriber.clientId,
@@ -374,28 +443,55 @@ export class EventHub extends DurableObject<Env> {
       return;
     }
     subscriber.pendingWrites++;
-    subscriber.writer
-      .write(encoder.encode(`data:${JSON.stringify(msg)}\n\n`))
-      .then(
-        () => subscriber.pendingWrites--,
-        () => this.drop(subscriber),
-      );
+    subscriber.writer.write(chunk).then(
+      () => subscriber.pendingWrites--,
+      () => this.drop(subscriber),
+    );
+  }
+
+  private writeTo(subscriber: Subscriber, msg: unknown): void {
+    this.writeRaw(
+      subscriber,
+      encoder.encode(`data:${JSON.stringify(msg)}\n\n`),
+    );
   }
 
   private drop(subscriber: Subscriber): void {
     if (!this.subs.delete(subscriber)) return;
     subscriber.writer.close().catch(() => {});
+
+    // Only remove the departing client's eyeball when no other live stream
+    // shares the same clientId (avoids deleting on a rapid reconnect race) and
+    // never remove persistent AI agents.
+    const stillConnected = [...this.subs].some(
+      (s) => s.clientId === subscriber.clientId,
+    );
+    if (
+      !stillConnected &&
+      !this.agentIds.has(subscriber.clientId) &&
+      this.eyes.delete(subscriber.clientId)
+    ) {
+      const leave: EyeLeaveEventType = {
+        v: WIRE_FORMAT_VERSION,
+        type: "eyeLeave",
+        id: subscriber.clientId,
+      };
+      this.broadcast(leave);
+    }
+
     log.debug("hub", "subscriber dropped", { subscribers: this.subs.size });
     this.electHost();
   }
 
   private broadcast(msg: unknown): void {
-    for (const subscriber of this.subs) this.writeTo(subscriber, msg);
+    const chunk = encoder.encode(`data:${JSON.stringify(msg)}\n\n`);
+    for (const subscriber of [...this.subs]) this.writeRaw(subscriber, chunk);
   }
 
-  // Elect the oldest connected client as host; broadcast only on change.
-  private electHost(): void {
-    const newHost = pickHost([...this.subs].map((s) => s.clientId));
+  // Elect the oldest *active* connected client as host (falling back to the
+  // oldest connected client when nobody has entered yet); broadcast on change.
+  private electHost(): boolean {
+    const newHost = pickHost(this.subs);
     if (newHost !== this.host) {
       this.host = newHost;
       if (this.host) {
@@ -407,12 +503,56 @@ export class EventHub extends DurableObject<Env> {
           ),
         );
       }
+      return true;
     }
+    return false;
+  }
+
+  private markClientActive(clientId: string): void {
+    const now = Date.now();
+    let promoted = false;
+    for (const sub of this.subs) {
+      if (sub.clientId === clientId) {
+        sub.lastHeartbeatAt = now;
+        if (!sub.active) {
+          sub.active = true;
+          promoted = true;
+        }
+      }
+    }
+    if (promoted) this.electHost();
   }
 
   // --- POST: ingest client/AI events ---------------------------------------
 
   private async handlePost(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    // Authenticated clean-leave beacon from a closing/disconnecting browser
+    // tab. Requires matching the exact per-stream `sid` secret sent when the
+    // SSE stream opened so nobody can disconnect another visitor.
+    if (url.searchParams.get("leave") === "1") {
+      const leaveId = url.searchParams.get("id") ?? "";
+      const leaveSid = url.searchParams.get("sid") ?? "";
+      let matched = false;
+      if (leaveId && leaveSid) {
+        for (const sub of [...this.subs]) {
+          if (
+            sub.clientId === leaveId &&
+            sub.streamToken &&
+            tokensEqual(sub.streamToken, leaveSid)
+          ) {
+            matched = true;
+            this.drop(sub);
+          }
+        }
+      }
+      log.debug("hub", "leave beacon processed", {
+        leaveId,
+        matched,
+        subscribers: this.subs.size,
+      });
+      return Response.json({ ok: true });
+    }
     // Optional write gate: with WORLD_WRITE_TOKEN set, only bearers may post
     // events — everyone else stays a read-only spectator on the SSE stream.
     const requiredToken = (this.env.WORLD_WRITE_TOKEN as string) || "";
@@ -449,6 +589,12 @@ export class EventHub extends DurableObject<Env> {
           { status: 400 },
         );
       }
+      // A human posting their first eyeUpdate has dismissed StartOverlay and
+      // mounted the 3D scene — mark them active so they win host over any idle
+      // pre-start tabs.
+      if (!this.agentIds.has(validated.data.id)) {
+        this.markClientActive(validated.data.id);
+      }
       this.setEye(
         validated.data.id,
         validated.data.p,
@@ -456,6 +602,7 @@ export class EventHub extends DurableObject<Env> {
         validated.data.name,
       );
     } else if (event.type === "chatMessage") {
+      this.recordChatMessage(event);
       this.broadcast(event);
     } else if (event.type === "boxUpdate") {
       const validated = ValidatedBoxUpdatePayloadSchema.safeParse(event);
@@ -473,8 +620,8 @@ export class EventHub extends DurableObject<Env> {
         validated.data.av,
       );
     } else {
-      // "box" and "host" are server → client only; accepting them silently
-      // would hide client protocol drift.
+      // "box", "host", and "eyeLeave" are server → client only; accepting them
+      // silently would hide client protocol drift.
       return Response.json(
         { error: "Unsupported event type" },
         { status: 400 },
@@ -484,7 +631,7 @@ export class EventHub extends DurableObject<Env> {
     return Response.json({ ok: true });
   }
 
-  // --- State mutations (broadcast on change) -------------------------------
+  // --- State mutations + SQLite persistence --------------------------------
 
   private setEye(
     id: string,
@@ -495,6 +642,9 @@ export class EventHub extends DurableObject<Env> {
     const msg = mergeEye(this.eyes.get(id), { id, p, l, name }, Date.now());
     if (!msg) return;
     this.eyes.set(id, msg);
+    if (this.agentIds.has(id)) {
+      this.persistAgent(msg);
+    }
     this.broadcast(msg);
   }
 
@@ -508,12 +658,152 @@ export class EventHub extends DurableObject<Env> {
     const msg = mergeBox(this.boxes.get(id), { id, p, o, lv, av }, Date.now());
     if (!msg) return;
     this.boxes.set(id, msg);
+    this.persistBox(msg);
     this.broadcast(msg);
   }
 
+  private recordChatMessage(msg: ChatMessageEventType): void {
+    if (this.recentChat.some((existing) => existing.id === msg.id)) return;
+    this.recentChat.push(msg);
+    while (this.recentChat.length > MAX_PERSISTED_CHAT_MESSAGES) {
+      this.recentChat.shift();
+    }
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO chat_history (id, msg_json, ts) VALUES (?, ?, ?)",
+        msg.id,
+        JSON.stringify(msg),
+        msg.timestamp,
+      );
+      this.ctx.storage.sql.exec(
+        `DELETE FROM chat_history WHERE id NOT IN (
+          SELECT id FROM chat_history ORDER BY ts DESC LIMIT ?
+        )`,
+        MAX_PERSISTED_CHAT_MESSAGES,
+      );
+    } catch (error) {
+      log.warn("hub", "Failed to persist chat message", {
+        error: String(error),
+      });
+    }
+  }
+
+  private persistBox(box: BoxEventType): void {
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO world_boxes (id, state_json, updated_at) VALUES (?, ?, ?)",
+        box.id,
+        JSON.stringify(box),
+        box.t,
+      );
+    } catch (error) {
+      log.warn("hub", "Failed to persist box", { error: String(error) });
+    }
+  }
+
+  private persistAgent(eye: EyeUpdateType): void {
+    try {
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO world_agents (id, state_json, updated_at) VALUES (?, ?, ?)",
+        eye.id,
+        JSON.stringify(eye),
+        eye.t,
+      );
+    } catch (error) {
+      log.warn("hub", "Failed to persist agent eye", { error: String(error) });
+    }
+  }
+
+  private hydratePersistedWorld(): void {
+    const now = Date.now();
+    try {
+      const boxRows = this.ctx.storage.sql
+        .exec<{ state_json: string }>("SELECT state_json FROM world_boxes")
+        .toArray();
+      for (const row of boxRows) {
+        try {
+          const parsed = BoxEventSchema.safeParse(JSON.parse(row.state_json));
+          if (parsed.success) {
+            // Reset stale velocities on cold start while keeping resting poses.
+            this.boxes.set(parsed.data.id, {
+              ...parsed.data,
+              lv: [0, 0, 0],
+              av: [0, 0, 0],
+            });
+          }
+        } catch {
+          // Ignore malformed persisted row.
+        }
+      }
+      if (this.boxes.size >= this.numberOfBoxes && this.numberOfBoxes > 0) {
+        this.boxesInitialized = true;
+      }
+
+      const agentRows = this.ctx.storage.sql
+        .exec<{ state_json: string }>("SELECT state_json FROM world_agents")
+        .toArray();
+      for (const row of agentRows) {
+        try {
+          const parsed = ValidatedEyeUpdatePayloadSchema.safeParse(
+            JSON.parse(row.state_json),
+          );
+          if (parsed.success && this.agentIds.has(parsed.data.id)) {
+            this.eyes.set(parsed.data.id, { ...parsed.data, t: now });
+          }
+        } catch {
+          // Ignore malformed persisted row.
+        }
+      }
+
+      const chatRows = this.ctx.storage.sql
+        .exec<{ msg_json: string }>(
+          "SELECT msg_json FROM chat_history ORDER BY ts DESC LIMIT ?",
+          MAX_PERSISTED_CHAT_MESSAGES,
+        )
+        .toArray()
+        .reverse();
+      for (const row of chatRows) {
+        try {
+          const parsed = ChatMessageEventSchema.safeParse(
+            JSON.parse(row.msg_json),
+          );
+          if (parsed.success) {
+            this.recentChat.push(parsed.data);
+          }
+        } catch {
+          // Ignore malformed persisted row.
+        }
+      }
+    } catch (error) {
+      log.warn("hub", "Failed to hydrate persisted world", {
+        error: String(error),
+      });
+    }
+  }
+
   private purgeStale(): void {
-    for (const id of findStaleEyeIds(this.eyes, Date.now(), EYE_MAX_AGE_MS)) {
+    const now = Date.now();
+    // Drop any active subscriber whose eye keepalive stopped arriving past
+    // EYE_MAX_AGE_MS (e.g. abrupt Wi-Fi drop without TCP FIN) so a zombie
+    // socket can never hold the Host role indefinitely.
+    for (const sub of [...this.subs]) {
+      if (sub.active && now - sub.lastHeartbeatAt > EYE_MAX_AGE_MS) {
+        this.drop(sub);
+      }
+    }
+    for (const id of findStaleEyeIds(
+      this.eyes,
+      now,
+      EYE_MAX_AGE_MS,
+      this.agentIds,
+    )) {
       this.eyes.delete(id);
+      const leave: EyeLeaveEventType = {
+        v: WIRE_FORMAT_VERSION,
+        type: "eyeLeave",
+        id,
+      };
+      this.broadcast(leave);
     }
   }
 
@@ -525,14 +815,15 @@ export class EventHub extends DurableObject<Env> {
       return;
     }
     for (const box of buildInitialBoxes(this.numberOfBoxes, Date.now())) {
-      this.boxes.set(box.id, box);
+      if (!this.boxes.has(box.id)) {
+        this.boxes.set(box.id, box);
+        this.persistBox(box);
+      }
     }
     this.boxesInitialized = true;
   }
 
-  // Runs on every stream open (not one-shot): the stale-eye purge removes
-  // agent eyes when no host has been posting updates, and a world whose seeds
-  // could never return would stay agentless until the DO is evicted.
+  // Seeds any configured AI agents not already hydrated from SQLite.
   private seedAgents(): void {
     if (this.totalAgents <= 0) return;
 
@@ -545,6 +836,7 @@ export class EventHub extends DurableObject<Env> {
     for (const eye of seeds) {
       if (this.eyes.has(eye.id)) continue;
       this.eyes.set(eye.id, eye);
+      this.persistAgent(eye);
       this.broadcast(eye);
     }
   }

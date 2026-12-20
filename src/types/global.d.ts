@@ -1,10 +1,16 @@
+import type { useBoxStore } from "@/stores/boxStore";
+import type { useCommunicationStore } from "@/stores/communicationStore";
 import type { useEventStore } from "@/stores/eventStore";
+import type { useEyesStore } from "@/stores/eyesStore";
 import type { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
 
 // Debug handles attached by exposeStoreForDebug() outside production.
 declare global {
   interface Window {
+    __boxStore?: typeof useBoxStore;
+    __communicationStore?: typeof useCommunicationStore;
     __eventStore?: typeof useEventStore;
+    __eyesStore?: typeof useEyesStore;
     __rawEyeEventStore?: typeof useRawEyeEventStore;
   }
 }

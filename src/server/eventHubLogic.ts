@@ -126,24 +126,48 @@ export const buildHostEvent = (
 };
 
 // Eyes whose last update is older than maxAge — the purge set.
+// Persistent AI agents (protectedIds) are exempt so Orion & Nova remain in the
+// world when the simulation is paused, idle, or empty.
 export const findStaleEyeIds = (
   eyes: Map<string, EyeUpdateType>,
   now: number,
   maxAge: number,
+  protectedIds?: ReadonlySet<string>,
 ): string[] => {
   const stale: string[] = [];
   for (const [id, eye] of eyes) {
+    if (protectedIds?.has(id)) continue;
     if (now - eye.t > maxAge) stale.push(id);
   }
   return stale;
 };
 
-// The simulation host is the oldest connected client — i.e. the first in
-// insertion order. Returns undefined when nobody is connected.
-export const pickHost = (clientIds: Iterable<string>): string | undefined => {
-  for (const id of clientIds) return id;
-  return undefined;
+export interface HostCandidate {
+  clientId: string;
+  active: boolean;
+}
+
+// The simulation host is the oldest *active* connected client (one that has
+// entered the world rather than idling on the Start overlay). Falls back to
+// the oldest connected client when nobody is active yet, or undefined when
+// nobody is connected. Also accepts plain string ids for legacy callers/tests.
+export const pickHost = (
+  candidates: Iterable<string | HostCandidate>,
+): string | undefined => {
+  let firstConnected: string | undefined;
+  for (const item of candidates) {
+    if (typeof item === "string") {
+      return item;
+    }
+    if (item.active) return item.clientId;
+    if (firstConnected === undefined) firstConnected = item.clientId;
+  }
+  return firstConnected;
 };
+
+// Maximum number of recent chat messages persisted in DO SQLite and replayed
+// to newly joining viewers so latecomers see the live conversation context.
+export const MAX_PERSISTED_CHAT_MESSAGES = 20;
 
 // The initial box layout: `numberOfBoxes` cubes spread along the X axis, each
 // taking the next color from the palette (cycled).

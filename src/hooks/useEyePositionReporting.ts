@@ -8,37 +8,40 @@ import {
 } from "@/domain/event";
 import { postWorldEvent } from "@/lib/eventEgress";
 import { log } from "@/lib/log";
+import { useEventStore } from "@/stores/eventStore";
 
 import { buildEyeUpdate } from "./eyePositionReport";
 
 import type { Camera } from "@react-three/fiber";
 
-const FORCE_POSITION_UPDATE_INTERVAL_MS = 20000;
+const FORCE_POSITION_UPDATE_INTERVAL_MS = 10000;
 const LOCAL_INTERVAL_MS = 100;
 
 // Polls the camera and reports this client's eye over the wire: rounded
-// change-detection every 100 ms, with a forced keepalive every 20 s so the
-// hub's stale purge never reaps a merely-idle player. The payload rules
-// (rounding, vertical-look nudge, field selection) live in buildEyeUpdate.
+// change-detection every 100 ms, with a wall-clock forced keepalive every 10 s
+// (so background-tab timer throttling never lets the hub reap an open tab),
+// plus an immediate re-announce whenever SSE (re)connects or the tab returns
+// to the foreground.
 export const useEyePositionReporting = (
   myId: string,
   myName: string | undefined,
   camera: Camera | undefined,
 ) => {
+  const isConnected = useEventStore((s) => s.isConnected);
   const lastSentRef = useRef<{ p?: Vec3 | undefined; l?: Vec3 | undefined }>(
     {},
   );
-  const forceCounterRef = useRef(0);
+  const lastForcedAtRef = useRef(0);
+  const reportFnRef = useRef<((force: boolean) => void) | null>(null);
 
   useEffect(() => {
     if (!camera) return;
 
-    const checksPerForceUpdate =
-      FORCE_POSITION_UPDATE_INTERVAL_MS / LOCAL_INTERVAL_MS;
     const userName = myName || myId;
     const direction = new Vector3();
 
     const report = (force: boolean) => {
+      const now = Date.now();
       camera.getWorldDirection(direction);
       const built = buildEyeUpdate({
         id: myId,
@@ -47,7 +50,7 @@ export const useEyePositionReporting = (
         lookDirection: [direction.x, direction.y, direction.z],
         last: lastSentRef.current,
         force,
-        now: Date.now(),
+        now,
       });
       if (!built) return;
 
@@ -61,21 +64,40 @@ export const useEyePositionReporting = (
       postWorldEvent(parsed.data as EyeUpdateType);
       if (built.sentP) lastSentRef.current.p = built.sentP;
       if (built.sentL) lastSentRef.current.l = built.sentL;
+      if (force) lastForcedAtRef.current = now;
     };
 
+    reportFnRef.current = report;
     lastSentRef.current = {};
-    forceCounterRef.current = 0;
+    lastForcedAtRef.current = 0;
     report(true); // announce immediately on mount/camera change
 
     const intervalId = setInterval(() => {
-      forceCounterRef.current += 1;
-      const force = forceCounterRef.current >= checksPerForceUpdate;
-      if (force) forceCounterRef.current = 0;
+      const force =
+        Date.now() - lastForcedAtRef.current >=
+        FORCE_POSITION_UPDATE_INTERVAL_MS;
       report(force);
     }, LOCAL_INTERVAL_MS);
 
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        report(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
       clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      reportFnRef.current = null;
     };
   }, [camera, myId, myName]);
+
+  // Immediately re-announce presence whenever SSE connects or reconnects so
+  // other viewers see our eyeball right away instead of waiting up to 10 s.
+  useEffect(() => {
+    if (isConnected) {
+      reportFnRef.current?.(true);
+    }
+  }, [isConnected]);
 };

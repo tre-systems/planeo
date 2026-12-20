@@ -11,6 +11,9 @@ describe("EventSchema", () => {
       EventSchema.safeParse({ type: "eyeUpdate", id: "u1", p: [1, 2, 3], t })
         .success,
     ).toBe(true);
+    expect(EventSchema.safeParse({ type: "eyeLeave", id: "u1" }).success).toBe(
+      true,
+    );
     expect(
       EventSchema.safeParse({
         v: WIRE_FORMAT_VERSION,

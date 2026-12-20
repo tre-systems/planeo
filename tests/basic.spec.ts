@@ -33,8 +33,20 @@ test.describe("Multi-User Event Synchronization", () => {
   });
 
   test.afterEach(async () => {
-    await page1.context().close();
-    await page2.context().close();
+    for (const page of [page1, page2]) {
+      if (!page.isClosed()) {
+        const closed = page
+          .waitForEvent("close", { timeout: 5_000 })
+          .catch(() => {});
+        await page.close({ runBeforeUnload: true }).catch(() => {});
+        await closed;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      await page
+        .context()
+        .close()
+        .catch(() => {});
+    }
   });
 
   test("synchronizes eye updates between two users", async ({ request }) => {

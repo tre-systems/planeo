@@ -20,23 +20,32 @@ All cross-client state lives in **one Durable Object**, the `EventHub` in
 [`src/server/eventHub.ts`](src/server/eventHub.ts). The Worker always resolves it
 by the same name (`idFromName("global")`), so there is exactly one instance, and
 it is the single authority for the shared world: every connected client's eye,
-the physics boxes, and the set of open SSE connections. That state is held in
-plain instance fields (`eyes`, `boxes`, `subs`) — **in-memory and ephemeral**:
-no world state is written to storage, so it lives only while the DO is active.
-There is no Redis, database, or pub/sub, and none is needed — the Durable Object
-**is** the shared-state primitive. A broadcast reaches every subscriber on that
-one instance. To run multiple independent worlds you would shard by DO name
-(one `idFromName(world)` per world); each is its own isolated authority.
+the physics boxes, recent chat history, and the set of open SSE connections.
+Live subscribers and transient human eyeballs live in memory (`subs`, `eyes`),
+while durable world state — pushed cube poses (`world_boxes`), AI agent
+positions (`world_agents`), the latest 20 chat messages (`chat_history`), and
+the AI/TTS budget ledger (`usage_log`) — persists in the Durable Object's
+embedded SQLite storage so the world survives empty rooms and DO restarts
+(resetting cube velocities to zero on cold start). When no subscribers or
+transient human eyes remain, the DO stops scheduling its housekeeping alarm so
+an empty world hibernates at $0. There is no external Redis, database, or
+pub/sub, and none is needed — the Durable Object **is** the shared-state
+primitive. A broadcast reaches every subscriber on that one instance. To run
+multiple independent worlds you would shard by DO name (one `idFromName(world)`
+per world); each is its own isolated authority.
 
 The DO owns the shared _state_, but the _simulation_ that produces it — the AI
 agents' decisions and the cubes' physics — runs on exactly one client at a time,
-the **host**. The DO elects the oldest connected client as host (each client
-supplies a stable `id` on its SSE connection), broadcasts a `host` event whenever
-that changes, and re-elects on disconnect. Only the host drives the agent loop
-and simulates the cubes, posting the results back like any other client;
-everyone else is a pure viewer. This keeps the expensive, write-heavy work
-single-owner instead of every browser redundantly driving — and fighting over —
-the same agents and boxes.
+the **host**. The DO elects the oldest **active** connected client as host
+(clients that have dismissed `StartOverlay` and started reporting their eye
+outrank idle pre-start tabs, falling back to the oldest connected client when
+nobody has entered yet), broadcasts a `host` event whenever that changes, and
+re-elects immediately on clean disconnect (authenticated per-stream leave
+beacon) or stale heartbeat timeout. Only the host drives the agent loop and
+simulates the cubes, posting the results back like any other client; everyone
+else is a pure viewer. This keeps the expensive, write-heavy work single-owner
+instead of every browser redundantly driving — and fighting over — the same
+agents and boxes.
 
 ## Codebase map
 
@@ -46,12 +55,12 @@ the same agents and boxes.
 | `src/main.tsx`             | React entry: mounts `App` under `StrictMode`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `src/App.tsx`              | `HomePage`. Mints a per-client `myId` (`nanoid(6)`), mounts the scene + chat UI, starts the text-chat and eye-sync hooks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `src/components/Scene.tsx` | React Three Fiber host: opens the SSE connection, gates on the start overlay, owns the human camera and keyboard controls, renders the world.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `src/components/`          | All client components: the R3F scene pieces (`Eye`/`Eyes`, `Box`, `AIAgentViews`, `StartOverlay`, `TouchControls`, `WorldStatusBar`, `AiAccessModal`) and the DOM chat UI (`ChatWindow`, `ChatMessage`, `ChatInput`, `ChatToggleButton`).                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `src/components/`          | All client components: the R3F scene pieces (`Eye`/`Eyes`, `LocalPlayerEye`, `Box`, `AIAgentViews`, `StartOverlay`, `TouchControls`, `WorldStatusBar`, `AiAccessModal`) and the DOM chat UI (`ChatWindow`, `ChatMessage`, `ChatInput`, `ChatToggleButton`).                                                                                                                                                                                                                                                                                                                                                                                            |
 | `src/hooks/`               | `useEventSource` (SSE in), `useEyePositionReporting` (position out, pure rules in `eyePositionReport.ts`), `useEyesDataSynchronizer`, `useAIAgentController` (agent vision + decisions; host only), `SimulationTick` (`useSimulationTick.ts`), `useAiChat` (multi-agent text replies, routing in `aiChatRouting.ts`).                                                                                                                                                                                                                                                                                                                                  |
-| `src/server/eventHub.ts`   | The `EventHub` Durable Object: the single real-time authority (eyes, boxes, open SSE connections), SSE endpoint handler, global per-agent cooldowns, and SQLite-backed AI/TTS call & Neuron budget ledger (`consumeBudget` / `reconcileBudgetNeurons` / `getBudgetStatus` RPC).                                                                                                                                                                                                                                                                                                                                                                        |
+| `src/server/eventHub.ts`   | The `EventHub` Durable Object: the single real-time authority (eyes, boxes, recent chat, open SSE connections), SQLite persistence (`world_boxes`, `world_agents`, `chat_history`, `usage_log`), authenticated leave beacons, global per-agent cooldowns, and AI/TTS call & Neuron budget RPCs (`consumeBudget` / `reconcileBudgetNeurons` / `getBudgetStatus`).                                                                                                                                                                                                                                                                                       |
 | `src/server/`              | The rest of the Wrangler-only server code: `routes.ts` (HTTP handlers for `/api/ai/*`, `/api/tts`, `/api/auth/verify`), `auth.ts` (owner/Cloudflare Access/BYOK/public free-tier resolution), `tokenCompare.ts` (constant-time comparison), `workersAI.ts` (Cloudflare Workers AI `@cf/google/gemma-4-26b-a4b-it` client + Neuron accounting + JSON normalization), `ai.ts` (provider router + vision/action/chat), `tts.ts` (Google Cloud TTS REST + edge cache), `googleAI.ts` (Gemini 3.5 Flash-Lite BYOK/owner client), `googleAuth.ts` (Web Crypto OAuth), `aiGuard.ts` (DO SQLite budgets + cadence), `aiDecisionPrompt.ts`, `eventHubLogic.ts`. |
 | `worker.ts`                | The whole server: re-exports `EventHub`, routes `/api/events` to the DO and the `/api/ai/*` + `/api/tts` POSTs to `src/server/routes.ts`, serves the Vite-built SPA from `dist/` for everything else.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `src/lib/`                 | Client-side and shared helpers: `aiClient.ts` (typed wrappers for the AI/TTS routes), `worldAuth.ts` (write token), `eventEgress.ts` (client POST door), `log.ts`, `retry.ts`, `exposeStore.ts`, `utils.ts`.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `src/lib/`                 | Client-side and shared helpers: `aiClient.ts` (typed wrappers for the AI/TTS routes), `eyeAppearance.ts` (iris/label tints, display-name sanitization/storage, arrival spawn spread), `eyeMaterial.ts` (shared eyeball shader), `worldAuth.ts` (write token), `eventEgress.ts` (client POST door), `log.ts`, `retry.ts`, `exposeStore.ts`, `utils.ts`.                                                                                                                                                                                                                                                                                                 |
 | `src/stores/`              | Zustand stores (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `src/domain/`              | Zod schemas and shared constants (the data contracts).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `wrangler.jsonc`           | Worker config: `main = worker.ts`, the `EVENT_HUB` Durable Object binding + migration, the Workers AI (`AI`) binding, the `dist/` assets binding with SPA fallback, non-secret `vars`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -106,34 +115,45 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
 
 - **One Durable Object is the authority.** A single `idFromName("global")`
   instance owns all shared state; clients never hold authority.
-- **Single simulation host, guarded against stale elections.** The DO elects the
-  oldest connected client as the one that runs the AI-agent loop and the cube
-  physics, broadcasting a `host` event on change; every other client renders the
-  broadcast results as a viewer. On the client, host-only work gates on
-  `isConnected && hostId === myId` — and `eventStore` nulls `hostId` on
-  disconnect/error — so a disconnected ex-host halts instantly instead of
-  double-driving (and double-billing) off a stale election.
+- **Single simulation host, active-first and guarded against stale elections.**
+  The DO elects the oldest active connected client (dismissed `StartOverlay`) as
+  the one that runs the AI-agent loop and the cube physics, broadcasting a
+  `host` event on change; every other client renders the broadcast results as a
+  viewer. On the client, host-only work gates on `isConnected && hostId === myId`
+  — and `eventStore` nulls `hostId` on disconnect/error — so a disconnected
+  ex-host halts instantly instead of double-driving off a stale election.
 - **One Worker entry: route the APIs, serve the SPA.** `worker.ts` forwards
   `/api/events` to the DO, dispatches the `/api/ai/*` and `/api/tts` POSTs to
   their handlers in `src/server/routes.ts`, and serves the built SPA (the
   `ASSETS` binding, with single-page-app fallback) for everything else.
-- **Broadcast / subscribe with state replay.** A new SSE subscriber is registered,
-  replayed the full current world, then fed live deltas; cleanup is driven by the
-  request abort signal.
+- **Broadcast / subscribe with ordered state replay.** A new SSE subscriber is
+  replayed current eyes (with refreshed timestamps for persistent AI agents),
+  persisted boxes, and the latest 20 chat messages **before** host election runs
+  so `boxStore` is populated before any `host` handoff snapshot arrives. Clean
+  tab closes send an authenticated per-stream leave beacon
+  (`POST /api/events?leave=1&id=...&sid=...`, verified in constant time against
+  the stream's `sid` secret) to drop the subscriber immediately, broadcast
+  `eyeLeave`, and re-elect Host; `request.signal` abort and write errors also
+  drive cleanup.
 - **Best-effort, backpressure-bounded broadcast.** Stream-write failures are
   caught and dropped, never thrown, so one dead client can't break the loop —
   and a reader that stops consuming is dropped once its queued writes pass
   `MAX_PENDING_WRITES`, so it can't balloon DO memory either.
 - **Last-write-wins partial merge.** `setEye`/`setBox` merge incoming fields over
-  existing state (`p ?? existing?.p`), then store and broadcast a complete message.
-- **Mirrored purge clocks.** No removal event exists on the wire — absence is
-  inferred by age. The DO alarm and every client sweep stale eyes on the same
-  clock, structurally: both import `EYE_MAX_AGE_MS`/`EYE_PURGE_INTERVAL_MS`
-  from `domain/realtimeConstants.ts`. World setup is re-runnable for the same
-  reason: agents re-seed on stream open, so a purge can never leave the world
-  permanently agentless.
-- **Self-rescheduling alarm.** The DO's `alarm()` does periodic housekeeping
-  (purge stale eyes) and only re-arms while there is something to maintain.
+  existing state (`p ?? existing?.p`), then store, persist (`world_boxes` /
+  `world_agents`), and broadcast a complete message.
+- **Immediate `eyeLeave` + mirrored purge clocks (AI-exempt).** Clean tab closes
+  and stale-socket sweeps emit `eyeLeave` so departing human eyeballs fade out
+  immediately instead of lingering for 30 s. As a safety net for abrupt drops
+  (e.g. lost Wi-Fi), both the DO alarm (`lastHeartbeatAt` + stale-eye check) and
+  every client sweep idle human eyes on the shared 30 s / 10 s clock
+  (`domain/realtimeConstants.ts`), while explicitly exempting persistent AI
+  agents (`Orion`, `Nova`) so agents remain in the world across pauses and empty
+  rooms.
+- **Self-rescheduling alarm with zero-cost idle hibernation.** The DO's `alarm()`
+  purges stale subscribers/eyes and emits an SSE `: keepalive` comment, and only
+  re-arms while live subscribers or transient (non-agent) human eyes remain — so
+  an empty world stops alarms and hibernates at $0.
 - **`src/server/` is the server boundary.** Everything under it is bundled
   only by Wrangler into the Worker, never by Vite into the client, and its
   only entry points are the explicit routes `worker.ts` wires up. Each route
@@ -184,9 +204,9 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
 - **Zustand + immer stores**, one per concern ([`src/stores/`](src/stores/)).
 - **Direct store fan-out.** `eventStore._handleMessage` narrows each SSE event
   and hands it straight to the store that owns it (`eyeUpdate →
-rawEyeEventStore`, `chatMessage → communicationStore` with the own-echo
-  filter, `box → boxStore`, `host → eventStore`). One mechanism, no listener
-  registries.
+rawEyeEventStore.setEye`, `eyeLeave → rawEyeEventStore.removeEye`,
+  `chatMessage → communicationStore` with id deduplication and replay guards,
+  `box → boxStore`, `host → eventStore`). One mechanism, no listener registries.
 - **One egress door.** All client POSTs to `/api/events` go through
   `lib/eventEgress.ts`, which owns the endpoint, the auth headers, and the
   beacon-vs-fetch policy (`sendBeacon` only when no write token is set — it
@@ -203,9 +223,11 @@ rawEyeEventStore`, `chatMessage → communicationStore` with the own-echo
 - **Optimistic local update + server reconcile.** Local actions mutate immediately;
   the authoritative SSE echo overwrites later (and your own echo is dropped).
 - **Rate-limited egress.** Every outbound update path is throttled or
-  change-detected: eye reporting polls at 100 ms with rounded change-detection
-  plus a 20 s forced keepalive; box updates pass pose thresholds and a per-box
-  300 ms trailing throttle; agent moves are bounded by the decision cadence.
+  change-detected: eye reporting polls at 100 ms with rounded change-detection,
+  a wall-clock 10 s forced keepalive (immune to background-tab timer throttling),
+  and immediate re-announcement on SSE reconnect or tab visibility return; box
+  updates pass pose thresholds and a per-box 300 ms trailing throttle; agent
+  moves are bounded by the decision cadence.
 - **Per-key resource maps.** Anything one-per-entity lives in a `Map`/`Record`
   keyed by entity id, created lazily and disposed on cleanup — per-box
   throttles, per-agent cameras/render targets/timers/locks, per-eye rigid-body
@@ -249,13 +271,27 @@ rawEyeEventStore`, `chatMessage → communicationStore` with the own-echo
 
 [`Scene.tsx`](src/components/Scene.tsx) opens the SSE connection via
 `useEventSource`, then gates rendering on `isStarted` lifted in `App.tsx`. Until
-the user activates the `StartOverlay` button, the atmospheric entry card is
-shown without floating HUD chrome — the gate unlocks browser autoplay for agent
-speech. After start it mounts a `<Canvas>` wrapped in an error boundary (camera
-at `[48, 20, 120]`, `fov 75`, `near 1`, `far 2500`, `preserveDrawingBuffer: true`)
-with `<Physics>`, `SimulationTick`, the world content, and the server-driven
-cubes, plus the responsive `AIAgentViews` HUD, `WorldStatusBar`, and touch
-controls on narrow/coarse-pointer devices.
+the user activates the `StartOverlay` button (optionally entering a nickname
+persisted in `sessionStorage`), the atmospheric entry card is shown without
+floating HUD chrome — the gate unlocks browser autoplay for agent speech. After
+start it mounts a `<Canvas>` wrapped in an error boundary (spawned across a
+deterministic arrival gallery around `[48, -11.9, 120]` via
+`getPlayerSpawnPosition(myId)` so concurrent visitors never overlap inside one
+another, `fov 75`, `near 1`, `far 2500`, `preserveDrawingBuffer: true`) with
+`<Physics>`, `SimulationTick`, [`LocalPlayerEye`](src/components/LocalPlayerEye.tsx),
+the world content, and the server-driven cubes, plus the responsive
+`AIAgentViews` HUD, `WorldStatusBar` (including live online visitor count when
+multiple humans are present), and touch controls on narrow/coarse-pointer
+devices.
+
+Every human visitor is rendered to all other browsers as a floating eyeball with
+a subtle deterministic warm/cool iris tint and amber nickname label (distinct
+from Orion's cyan and Nova's violet tints). Locally, `LocalPlayerEye` renders
+the active player's own eyeball strictly on Three.js Layer `1`
+(`LOCAL_AVATAR_LAYER = 1`) — invisible to the player's own Layer-0 first-person
+camera, while enabled on Orion and Nova's POV `PerspectiveCamera`s so AI agents
+can see the Host visitor too — backed by a kinematic `BallCollider` so the Host
+can physically bump cubes just like Viewers do.
 
 `CanvasContent` owns the human's first-person camera: WASD/QE/arrow-key controls
 (no mouse-look), integrated each frame with lerped velocity (`moveSpeed = 12`,
@@ -272,39 +308,57 @@ it routes `/api/events` straight to the one DO stub (`idFromName("global")`),
 the AI/TTS POSTs to their handlers, and serves the built SPA for every other
 request. The DO's `fetch` handles two methods:
 
-- **`GET /api/events?id=<clientId>`** opens an SSE stream (`text/event-stream`).
-  On connect it initializes the boxes once, seeds the configured AI agents' eye
-  positions (`agents.slice(0, TOTAL_AGENTS)`, spread along X), registers the
-  writer as a subscriber keyed by `clientId`, (re-)elects the host, and replays
-  the current eyes, boxes, and current host to the new client.
+- **`GET /api/events?id=<clientId>&sid=<streamToken>`** opens an SSE stream
+  (`text/event-stream`). On cold start the DO hydrates `world_boxes`,
+  `world_agents`, and `chat_history` from SQLite; on connect it initializes any
+  missing boxes, seeds any missing configured AI agents, purges stale transient
+  eyes, replays current eyes, boxes, and up to 20 recent chat messages, registers
+  the subscriber keyed by `clientId` + per-stream secret `sid`, and (re-)elects
+  the host.
+- **`POST /api/events?leave=1&id=<clientId>&sid=<streamToken>`** processes a
+  clean tab-close / disconnect beacon: verifies `sid` against the matching live
+  subscriber in constant time, drops the stream, broadcasts `eyeLeave` when no
+  other live stream shares `clientId`, and re-elects Host immediately.
 - **`POST /api/events`** validates the body against `EventSchema` and dispatches:
-  `eyeUpdate → setEye`, `chatMessage → broadcast`, `boxUpdate → setBox`.
+  `eyeUpdate → setEye` (also marks human clients `active = true`, refreshes
+  `lastHeartbeatAt`, and persists AI agent poses to `world_agents`),
+  `chatMessage → recordChatMessage + broadcast` (persisted in `chat_history`,
+  capped at 20), `boxUpdate → setBox` (persisted in `world_boxes`).
 
-Inside the DO, `eyes`, `boxes`, and `subs` are in-memory collections; `broadcast`
-writes `data:<json>\n\n` to every live subscriber; `setBox` preserves a box's
-color across updates; a recurring DO `alarm` (every 10 s) runs `purgeStale`,
-which drops eyes idle for more than 30 s. The oldest subscriber is the elected
-`host`; adding or dropping a subscriber re-elects, and on a change the DO
-broadcasts a `host` event. Boxes are created once from
-`NUMBER_OF_BOXES` at positions `[i*15 - (N-1)*7.5, 5, -20]` with colors cycled
-from a 12-entry palette.
+Inside the DO, `eyes`, `boxes`, `recentChat`, and `subs` are served from memory
+and backed by DO SQLite (`world_boxes`, `world_agents`, `chat_history`);
+`broadcast` writes `data:<json>\n\n` to every live subscriber; `setBox`
+preserves a box's color across updates; a recurring DO `alarm` (every 10 s while
+subscribers or transient human eyes exist) runs `purgeStale` (dropping active
+subscribers whose `lastHeartbeatAt` exceeded 30 s and sweeping stale human eyes
+while exempting persistent AI agents) and writes an SSE `: keepalive` comment.
+The oldest active subscriber is the elected `host`; activating or dropping a
+subscriber re-elects, and on a change the DO broadcasts a `host` event. Boxes
+are initialized once from `NUMBER_OF_BOXES` at positions
+`[i*15 - (N-1)*7.5, 5, -20]` with colors cycled from a 12-entry palette.
 
-On the client, `useEventSource` opens `EventSource("/api/events?id=<myId>")`;
-`eventStore._handleMessage` `safeParse`s each message and fans out directly to
-the owning store: `eyeUpdate → rawEyeEventStore`, `chatMessage →
-communicationStore` (own echoes dropped), `box → boxStore`, and `host →
-eventStore.hostId` (which gates the agent loop and the cube physics).
-`useEyePositionReporting` polls the camera every 100 ms and sends an
-`eyeUpdate` through `postWorldEvent` (beacon, or keepalive fetch when a write
-token must be presented) when the rounded position/look changed, or at least
-every 20 s. `useEyesDataSynchronizer` maps raw eye records into the animated
-`eyesStore` for rendering and sweeps stale records on the shared purge clock.
+On the client, `useEventSource` opens
+`EventSource("/api/events?id=<myId>&sid=<streamToken>")`, calls `disconnect()`
+on `pagehide`/`beforeunload` (sending the authenticated leave beacon via
+`sendBeacon` with `fetch(..., { keepalive: true })` fallback), and reconnects on
+bfcache `pageshow`. `eventStore._handleMessage` `safeParse`s each message and
+fans out directly to the owning store: `eyeUpdate → rawEyeEventStore.setEye`,
+`eyeLeave → rawEyeEventStore.removeEye`, `chatMessage → communicationStore`
+(deduplicated by `id`, with historical replays suppressed from unread badges and
+auto-TTS), `box → boxStore`, and `host → eventStore.hostId` (hydrating box
+handoff snapshots first). `useEyePositionReporting` polls the camera every
+100 ms and sends an `eyeUpdate` through `postWorldEvent` when the rounded
+position/look changed, on a 10 s wall-clock keepalive, and immediately on SSE
+(re)connect or tab visibility return. `useEyesDataSynchronizer` maps raw eye
+records into the animated `eyesStore` for rendering and sweeps stale non-agent
+records on the shared purge clock.
 
 ### Wire protocol
 
 | `type`        | Direction       | Payload                                                                                      |
 | ------------- | --------------- | -------------------------------------------------------------------------------------------- |
 | `eyeUpdate`   | both            | `v`, `id`, `name?`, `p?` (position), `l?` (lookAt), `t`                                      |
+| `eyeLeave`    | server → client | `v`, `id` (immediate removal of a departed human eyeball)                                    |
 | `chatMessage` | both            | `v`, plus a `Message` (`id`, `userId`, `name?`, `text`, `timestamp`)                         |
 | `box`         | server → client | `v`, `id`, `p`, `o` (orientation), `c` (color), `lv?` / `av?` (velocities), `t`              |
 | `boxUpdate`   | client → server | `v`, `id`, `p?`, `o?`, `lv?` (linear velocity), `av?` (angular velocity) (drives `setBox`)   |

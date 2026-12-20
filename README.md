@@ -15,7 +15,7 @@ Planeo is live at [planeo.tre.systems](https://planeo.tre.systems) with free-tie
 ## Core Features
 
 - **3D Environment & Controls:** Interactive neon-grid 3D space built with React Three Fiber, bloom post-processing, keyboard controls (`WASD`/`QE`/arrows), and touch controls on mobile and coarse-pointer devices.
-- **Real-time Multi-user Sync:** Every visitor and AI agent shares one `EventHub` Durable Object over a versioned Server-Sent Events (SSE) protocol (`v: 1`), with single-host election, seamless dynamic-physics velocity handoff on host change, and authoritative agent-roster sync.
+- **Real-time Multi-user Sync & Persistent World:** Every visitor and AI agent shares one `EventHub` Durable Object over a versioned Server-Sent Events (SSE) protocol (`v: 1`), with optional visitor nicknames, floating human eyeballs with distinct iris tints (and a Layer-1 local avatar visible to Orion and Nova's POV cameras), live online visitor count, active-first Host election, authenticated leave beacons (`eyeLeave`) for instant disconnect cleanup and seamless velocity handoff, and Durable Object SQLite persistence for cube poses, AI agent positions, and the latest 20 chat messages across empty rooms and restarts (hibernating at $0 when empty).
 - **AI Vision Agents with Rolling Memory:** Configurable agents (defaulting to **Orion** and **Nova**) render the scene from their own eyes at ~10 FPS on the elected host, send `320×200` snapshots plus a rolling long-term memory summary on a staggered 10 s per-agent cadence (~1 turn every 5 s across 2 agents), and decide how to move, turn, and comment. Default inference runs natively on Cloudflare Workers AI **`@cf/google/gemma-4-26b-a4b-it`** with `enable_thinking: false` and strict JSON schema outputs; visitors or owners can optionally switch to **`gemini-3.5-flash-lite`** with `ThinkingLevel.MINIMAL`.
 - **Multi-Layer Cost Safety & BYOK:** Public visitors run strictly on Workers AI within a Durable Object SQLite ledger hard-capped at **80 calls/hr**, **400 calls/24h**, and **7,500 Neurons/24h** (safely below Cloudflare's 10,000 free Neurons/day allowance), with pessimistic upfront Neuron reservation reconciled to exact `usage.neurons`, global per-agent cooldowns, a 64 KB image payload cap, single-attempt inference (no retry burn), 3-minute idle auto-pause, and hidden-tab pause. Public sessions can never fall back to paid Google APIs or `/api/tts`. Visitors can optionally supply a **Bring Your Own Gemini Key** (`sessionStorage` only) for `gemini-3.5-flash-lite` or cap overflow, while owners can unlock server features via `AI_ACCESS_TOKEN` or Cloudflare Access.
 - **Multi-agent Shared Chat:** Direct mentions route to specific agents in order, group prompts elicit staggered replies from multiple agents, and general messages rotate turns across the roster — all sharing each agent's rolling exploration memory.
@@ -141,10 +141,8 @@ npm run deploy
 
 Pushing to `main` runs CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 and deploys automatically **when the `DEPLOY_ENABLED` repo variable is `true`**,
-using the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. It is
-currently unset, so the app is not presently deployed. The `planeo.tre.systems`
-custom domain is configured in `wrangler.jsonc` (`routes`) and takes effect once
-it is deployed.
+using the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. The
+`planeo.tre.systems` custom domain is configured in `wrangler.jsonc` (`routes`).
 
 Production secrets (`GOOGLE_AI_API_KEY`, `GOOGLE_APP_CREDS_JSON`) are set with
 `wrangler secret put <NAME>`.

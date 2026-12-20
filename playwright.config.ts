@@ -2,10 +2,13 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests",
-  fullyParallel: true,
+  // All specs exercise the single shared EventHub ("global") Durable Object,
+  // so run serially across 1 worker to keep multi-viewer and room-drain
+  // persistence specs deterministic.
+  fullyParallel: false,
   forbidOnly: !!process.env["CI"],
   retries: process.env["CI"] ? 2 : 0,
-  workers: process.env["CI"] ? 1 : "50%",
+  workers: 1,
   reporter: [["html", { open: "never" }]],
   use: {
     baseURL: "http://localhost:8787",

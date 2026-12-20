@@ -9,6 +9,7 @@ import {
 } from "@/domain/box";
 import type { Vec3 } from "@/domain/common";
 import type { BoxHandoffSnapshot } from "@/domain/event";
+import { exposeStoreForDebug } from "@/lib/exposeStore";
 import { log } from "@/lib/log";
 
 enableMapSet(); // Immer needs this to mutate the boxes Map in place.
@@ -184,3 +185,5 @@ export const useBoxStore = create<BoxStoreState>()(
     },
   })),
 );
+
+exposeStoreForDebug("__boxStore", useBoxStore);

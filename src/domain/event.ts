@@ -16,6 +16,16 @@ const EyeUpdateSchema = z.object({
 });
 export type EyeUpdateType = z.infer<typeof EyeUpdateSchema>;
 
+// Server → client: emitted immediately when a transient human subscriber
+// disconnects so other clients fade their eyeball out cleanly instead of
+// waiting for the 30 s stale-eye purge.
+export const EyeLeaveEventSchema = z.object({
+  v: z.literal(WIRE_FORMAT_VERSION).default(WIRE_FORMAT_VERSION),
+  type: z.literal("eyeLeave"),
+  id: z.string().min(1),
+});
+export type EyeLeaveEventType = z.infer<typeof EyeLeaveEventSchema>;
+
 export const ChatMessageEventSchema = MessageSchema.extend({
   v: z.literal(WIRE_FORMAT_VERSION).default(WIRE_FORMAT_VERSION),
   type: z.literal("chatMessage"),
@@ -46,6 +56,7 @@ export type HostEventType = z.infer<typeof HostEventSchema>;
 
 export const EventSchema = z.discriminatedUnion("type", [
   EyeUpdateSchema,
+  EyeLeaveEventSchema,
   ChatMessageEventSchema,
   BoxEventSchema,
   BoxUpdatePayloadSchema,

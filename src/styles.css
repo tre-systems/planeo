@@ -190,6 +190,27 @@ body {
   margin-top: 0.25rem;
 }
 
+.start-name-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.start-name-label {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.start-name-optional {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.start-name-input {
+  width: 100%;
+}
+
 .start-btn {
   display: inline-flex;
   align-items: center;

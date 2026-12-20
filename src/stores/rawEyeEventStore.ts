@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
+import { isAIAgentId } from "@/domain/aiAgent";
 import { EyeUpdateType } from "@/domain/event";
 import { exposeStoreForDebug } from "@/lib/exposeStore";
 
@@ -13,6 +14,7 @@ export interface RawEyeEventState {
 
 interface RawEyeEventActions {
   setEye: (eyeUpdate: EyeUpdateType) => void;
+  removeEye: (id: string) => void;
   removeStaleEyes: (thresholdMs: number) => void;
 }
 
@@ -45,10 +47,16 @@ export const useRawEyeEventStore = create<
           state.eyes[eyeUpdate.id] = newEyeData;
         }
       }),
+    removeEye: (id) =>
+      set((state) => {
+        delete state.eyes[id];
+      }),
     removeStaleEyes: (thresholdMs) =>
       set((state) => {
         const now = Date.now();
         for (const id in state.eyes) {
+          // Persistent AI agents remain in the world even while paused/idle.
+          if (isAIAgentId(id)) continue;
           if (now - state.eyes[id].t > thresholdMs) {
             delete state.eyes[id];
           }

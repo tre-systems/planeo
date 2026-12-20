@@ -7,6 +7,7 @@ import {
 import React from "react";
 
 import { EYE_RADIUS } from "@/domain/sceneConstants";
+import { getEyeLabelColor } from "@/lib/eyeAppearance";
 import { ManagedEye } from "@/stores/eyesStore";
 
 interface EyeProps {
@@ -15,6 +16,7 @@ interface EyeProps {
 }
 
 export const Eye = ({ eye, rigidBodyRef }: EyeProps) => {
+  const labelColor = getEyeLabelColor(eye.id);
   return (
     <RigidBody
       ref={rigidBodyRef}
@@ -34,7 +36,12 @@ export const Eye = ({ eye, rigidBodyRef }: EyeProps) => {
       </group>
       {eye.name && (
         <Billboard position={[0, EYE_RADIUS * 1.5, 0]}>
-          <Text fontSize={1.5} color="white" anchorX="center" anchorY="middle">
+          <Text
+            fontSize={1.5}
+            color={labelColor}
+            anchorX="center"
+            anchorY="middle"
+          >
             {eye.name}
           </Text>
         </Billboard>

@@ -1,6 +1,17 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("Visual Snapshots", () => {
+  test.afterEach(async ({ page }) => {
+    if (!page.isClosed()) {
+      const closed = page
+        .waitForEvent("close", { timeout: 5_000 })
+        .catch(() => {});
+      await page.close({ runBeforeUnload: true }).catch(() => {});
+      await closed;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  });
+
   test("captures desktop entry and live world screenshots", async ({
     page,
   }) => {

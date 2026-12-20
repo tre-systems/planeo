@@ -1,9 +1,11 @@
-import { ShaderMaterial, Vector3 } from "three";
+import { Color, ShaderMaterial, Vector3 } from "three";
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 
 import { EyeUpdateType } from "@/domain/event";
 import { EYE_Y_POSITION } from "@/domain/sceneConstants";
+import { exposeStoreForDebug } from "@/lib/exposeStore";
+import { getEyeIrisTint } from "@/lib/eyeAppearance";
 
 import { computeConversationTargets } from "./eyePairing";
 
@@ -90,6 +92,11 @@ export const useEyesStore = create<EyesState & EyesActions>()(
             const lookAtVec = eyeData.l
               ? new Vector3(...eyeData.l)
               : new Vector3(0, EYE_Y_POSITION, 1);
+            const clonedMaterial = baseShaderMaterial.clone();
+            const [r, g, b] = getEyeIrisTint(eyeData.id);
+            if (clonedMaterial.uniforms["uTint"]) {
+              clonedMaterial.uniforms["uTint"].value = new Color(r, g, b);
+            }
             state.managedEyes[eyeData.id] = {
               id: eyeData.id,
               name: eyeData.name,
@@ -100,7 +107,7 @@ export const useEyesStore = create<EyesState & EyesActions>()(
               opacity: 0,
               scale: INITIAL_SCALE,
               status: "appearing" as EyeStatus,
-              material: baseShaderMaterial.clone(),
+              material: clonedMaterial,
               conversationalTargetId: undefined,
             };
           }
@@ -196,3 +203,5 @@ export const useEyesStore = create<EyesState & EyesActions>()(
       }),
   })),
 );
+
+exposeStoreForDebug("__eyesStore", useEyesStore);

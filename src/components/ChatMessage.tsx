@@ -6,6 +6,7 @@ import { synthesizeSpeechAction } from "@/lib/aiClient";
 import { log } from "@/lib/log";
 import { canUseServerTts, useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
+import { useEventStore } from "@/stores/eventStore";
 
 const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
 
@@ -209,11 +210,22 @@ export const ChatMessage = ({ message, currentUserId }: ChatMessageProps) => {
   useEffect(() => {
     if (!canSpeak || isSpeechMuted || didAutoAttemptRef.current) return;
     didAutoAttemptRef.current = true;
+    // Skip automatic speech synthesis for historical chat replayed on join;
+    // clicking the per-message Voice button still plays it on demand.
+    const connectedAt = useEventStore.getState().connectedAt;
+    if (message.timestamp < connectedAt - 1500) return;
     void synthesizeAndPlay(false);
     return () => {
       stopAudio();
     };
-  }, [canSpeak, isSpeechMuted, message.id, stopAudio, synthesizeAndPlay]);
+  }, [
+    canSpeak,
+    isSpeechMuted,
+    message.id,
+    message.timestamp,
+    stopAudio,
+    synthesizeAndPlay,
+  ]);
 
   const handleSpeechClick = () => {
     if (speechStatus === "playing") {

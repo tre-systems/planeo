@@ -2,12 +2,13 @@ import { Grid } from "@react-three/drei";
 import { Canvas, useThree, useFrame } from "@react-three/fiber";
 import { EffectComposer, Bloom } from "@react-three/postprocessing";
 import { Physics } from "@react-three/rapier";
-import React, { useRef, useEffect } from "react";
+import React, { useMemo, useRef, useEffect } from "react";
 import { DoubleSide, Vector3 } from "three";
 
 import { AIAgentViews } from "@/components/AIAgentViews";
 import { ServerDrivenBoxes } from "@/components/Box";
 import { Eyes } from "@/components/Eyes";
+import { LocalPlayerEye } from "@/components/LocalPlayerEye";
 import { StartOverlay } from "@/components/StartOverlay";
 import { TouchControls } from "@/components/TouchControls";
 import { WorldStatusBar } from "@/components/WorldStatusBar";
@@ -15,6 +16,7 @@ import { EYE_Y_POSITION, GROUND_Y_POSITION } from "@/domain/sceneConstants";
 import { useEventSource } from "@/hooks/useEventSource";
 import { useEyePositionReporting } from "@/hooks/useEyePositionReporting";
 import { SimulationTick } from "@/hooks/useSimulationTick";
+import { getPlayerSpawnPosition } from "@/lib/eyeAppearance";
 import { useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
@@ -51,13 +53,15 @@ const WORLD_UP = new Vector3(0, 1, 0);
 
 const CanvasContent = ({
   myId,
+  myName,
   keyboard,
 }: {
   myId: string;
+  myName: string;
   keyboard: React.RefObject<Record<string, boolean>>;
 }) => {
   const { camera } = useThree();
-  useEyePositionReporting(myId, myId, camera);
+  useEyePositionReporting(myId, myName, camera);
   const isChatInputFocused = useCommunicationStore((s) => s.isChatInputFocused);
 
   const targetVelocity = useRef(new Vector3());
@@ -242,19 +246,30 @@ class SceneErrorBoundary extends React.Component<
 
 const Scene = ({
   myId,
+  myName,
+  savedName,
   isStarted,
   onStart,
 }: {
   myId: string;
+  myName: string;
+  savedName: string;
   isStarted: boolean;
-  onStart: () => void;
+  onStart: (chosenName: string) => void;
 }) => {
   const keyboard = useKeyboardControls();
+  const spawnPosition = useMemo(() => getPlayerSpawnPosition(myId), [myId]);
 
   useEventSource(myId);
 
   if (!isStarted) {
-    return <StartOverlay onStart={onStart} />;
+    return (
+      <StartOverlay
+        initialName={savedName}
+        placeholderId={myId}
+        onStart={onStart}
+      />
+    );
   }
 
   return (
@@ -266,14 +281,15 @@ const Scene = ({
         <Canvas
           aria-label="Planeo shared 3D world canvas"
           gl={{ preserveDrawingBuffer: true }}
-          camera={{ position: [48, 20, 120], near: 1, far: 2500, fov: 75 }}
+          camera={{ position: spawnPosition, near: 1, far: 2500, fov: 75 }}
           style={{ width: "100%", height: "100%" }}
           shadows
         >
           <color attach="background" args={["#000"]} />
           <Physics>
             <SimulationTick myId={myId} />
-            <CanvasContent myId={myId} keyboard={keyboard} />
+            <LocalPlayerEye myId={myId} displayName={myName} />
+            <CanvasContent myId={myId} myName={myName} keyboard={keyboard} />
             <ServerDrivenBoxes myId={myId} />
           </Physics>
         </Canvas>

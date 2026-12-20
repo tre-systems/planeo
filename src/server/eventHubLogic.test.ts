@@ -154,7 +154,7 @@ describe("buildHostEvent", () => {
 });
 
 describe("findStaleEyeIds", () => {
-  it("returns only eyes older than maxAge", () => {
+  it("returns only non-protected eyes older than maxAge", () => {
     const eyes = new Map<string, EyeUpdateType>([
       [
         "fresh",
@@ -176,14 +176,45 @@ describe("findStaleEyeIds", () => {
           t: 100,
         },
       ],
+      [
+        "ai-agent-1",
+        {
+          v: WIRE_FORMAT_VERSION,
+          type: "eyeUpdate",
+          id: "ai-agent-1",
+          p: [20, -11.9, 5],
+          t: 100,
+        },
+      ],
     ]);
-    expect(findStaleEyeIds(eyes, now, 30)).toEqual(["stale"]);
+    expect(findStaleEyeIds(eyes, now, 30, new Set(["ai-agent-1"]))).toEqual([
+      "stale",
+    ]);
   });
 });
 
 describe("pickHost", () => {
-  it("picks the first (oldest) client id", () => {
+  it("picks the first (oldest) client id from plain strings", () => {
     expect(pickHost(["a", "b", "c"])).toBe("a");
+  });
+
+  it("prefers the oldest active client over idle pre-start clients", () => {
+    expect(
+      pickHost([
+        { clientId: "prestart-1", active: false },
+        { clientId: "active-1", active: true },
+        { clientId: "active-2", active: true },
+      ]),
+    ).toBe("active-1");
+  });
+
+  it("falls back to the oldest connected client when nobody is active yet", () => {
+    expect(
+      pickHost([
+        { clientId: "prestart-1", active: false },
+        { clientId: "prestart-2", active: false },
+      ]),
+    ).toBe("prestart-1");
   });
 
   it("returns undefined when nobody is connected", () => {

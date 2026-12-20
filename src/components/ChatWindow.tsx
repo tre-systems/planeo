@@ -17,9 +17,10 @@ const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
 
 interface ChatWindowProps {
   myId: string;
+  myName?: string;
 }
 
-export const ChatWindow = ({ myId }: ChatWindowProps) => {
+export const ChatWindow = ({ myId, myName }: ChatWindowProps) => {
   const { messages, isSpeechMuted, toggleSpeechMuted, setChatVisible } =
     useCommunicationStore(
       useShallow((s) => ({
@@ -58,7 +59,7 @@ export const ChatWindow = ({ myId }: ChatWindowProps) => {
       v: WIRE_FORMAT_VERSION,
       id: crypto.randomUUID(),
       userId: myId,
-      name: "You",
+      name: myName || myId,
       text,
       timestamp: Date.now(),
       type: "chatMessage",

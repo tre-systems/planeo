@@ -1,16 +1,26 @@
 import { useShallow } from "zustand/react/shallow";
 
+import { isAIAgentId } from "@/domain/aiAgent";
 import {
   isAiLoopAllowed,
   isServerBudgetExhausted,
   useAiControlStore,
 } from "@/stores/aiControlStore";
 import { useEventStore } from "@/stores/eventStore";
+import { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
 
 export const WorldStatusBar = ({ myId }: { myId: string }) => {
   const { isConnected, hostId } = useEventStore(
     useShallow((s) => ({ isConnected: s.isConnected, hostId: s.hostId })),
   );
+  const otherHumansCount = useRawEyeEventStore((s) => {
+    let count = 0;
+    for (const id of Object.keys(s.eyes)) {
+      if (id !== myId && !isAIAgentId(id)) count += 1;
+    }
+    return count;
+  });
+  const totalHumans = otherHumansCount + 1;
   const {
     authMode,
     serverAiConfigured,
@@ -67,7 +77,10 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
         />
         <span>{isConnected ? "Live" : "Connecting"}</span>
         {isConnected && (
-          <span className="status-role">· {isHost ? "Host" : "Viewer"}</span>
+          <span className="status-role">
+            · {isHost ? "Host" : "Viewer"}
+            {totalHumans > 1 ? ` · ${totalHumans} online` : ""}
+          </span>
         )}
       </div>
 

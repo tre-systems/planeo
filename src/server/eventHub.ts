@@ -48,6 +48,12 @@ const encoder = new TextEncoder();
 // broadcast in DO memory; past this many unacknowledged writes it is dropped.
 const MAX_PENDING_WRITES = 256;
 
+// After a verified clean-leave beacon, ignore any in-flight trailing eyeUpdate
+// for that clientId for a few seconds so a request sent milliseconds before
+// tab close cannot resurrect a departed eyeball. Cleared immediately on any
+// new SSE stream for that clientId so reconnects re-announce instantly.
+const RECENT_LEAVE_GRACE_MS = 3_000;
+
 type Subscriber = {
   writer: WritableStreamDefaultWriter<Uint8Array>;
   clientId: string;
@@ -92,6 +98,7 @@ export class EventHub extends DurableObject<Env> {
   private readonly recentChat: ChatMessageEventType[] = [];
   private readonly subs = new Set<Subscriber>();
   private readonly cooldowns = new Map<string, number>();
+  private readonly recentlyLeft = new Map<string, number>();
 
   private boxesInitialized = false;
 
@@ -370,6 +377,7 @@ export class EventHub extends DurableObject<Env> {
     const clientId = url.searchParams.get("id") || crypto.randomUUID();
     const streamToken = url.searchParams.get("sid") || undefined;
     const active = url.searchParams.get("active") === "1";
+    this.recentlyLeft.delete(clientId);
 
     const { readable, writable } = new TransformStream<
       Uint8Array,
@@ -545,6 +553,17 @@ export class EventHub extends DurableObject<Env> {
             this.drop(sub);
           }
         }
+        if (matched && ![...this.subs].some((s) => s.clientId === leaveId)) {
+          const now = Date.now();
+          this.recentlyLeft.set(leaveId, now);
+          if (this.recentlyLeft.size > 64) {
+            for (const [id, ts] of this.recentlyLeft) {
+              if (now - ts >= RECENT_LEAVE_GRACE_MS) {
+                this.recentlyLeft.delete(id);
+              }
+            }
+          }
+        }
       }
       log.debug("hub", "leave beacon processed", {
         leaveId,
@@ -591,8 +610,17 @@ export class EventHub extends DurableObject<Env> {
       }
       // A human posting their first eyeUpdate has dismissed StartOverlay and
       // mounted the 3D scene — mark them active so they win host over any idle
-      // pre-start tabs.
+      // pre-start tabs. Ignore stale in-flight eyeUpdates that arrive right
+      // after a verified clean-leave beacon so departed eyeballs don't bounce
+      // back as ghosts.
       if (!this.agentIds.has(validated.data.id)) {
+        const leftAt = this.recentlyLeft.get(validated.data.id);
+        if (leftAt !== undefined) {
+          if (Date.now() - leftAt < RECENT_LEAVE_GRACE_MS) {
+            return Response.json({ ok: true });
+          }
+          this.recentlyLeft.delete(validated.data.id);
+        }
         this.markClientActive(validated.data.id);
       }
       this.setEye(

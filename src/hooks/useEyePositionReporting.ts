@@ -27,7 +27,7 @@ export const useEyePositionReporting = (
   myName: string | undefined,
   camera: Camera | undefined,
 ) => {
-  const isConnected = useEventStore((s) => s.isConnected);
+  const connectionSeq = useEventStore((s) => s.connectionSeq);
   const lastSentRef = useRef<{ p?: Vec3 | undefined; l?: Vec3 | undefined }>(
     {},
   );
@@ -93,11 +93,12 @@ export const useEyePositionReporting = (
     };
   }, [camera, myId, myName]);
 
-  // Immediately re-announce presence whenever SSE connects or reconnects so
-  // other viewers see our eyeball right away instead of waiting up to 10 s.
+  // Immediately re-announce presence on every SSE (re)open via the monotonic
+  // connectionSeq counter (immune to fast disconnect→reconnect batching where
+  // isConnected flips true→false→true between two React renders).
   useEffect(() => {
-    if (isConnected) {
+    if (connectionSeq > 0) {
       reportFnRef.current?.(true);
     }
-  }, [isConnected]);
+  }, [connectionSeq]);
 };

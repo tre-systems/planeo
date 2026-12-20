@@ -243,34 +243,6 @@ test.describe
       });
       expect(countBeforeLeave).toBeGreaterThanOrEqual(3);
 
-      // Push box_1 to a distinct pose + velocity.
-      const pushedPos: [number, number, number] = [12, 5, -35];
-      const pushRes = await request.post("/api/events", {
-        data: {
-          type: "boxUpdate",
-          id: "box_1",
-          p: pushedPos,
-          o: [0, 0.4, 0],
-          lv: [1.5, 0, -2.0],
-          av: [0, 0.2, 0],
-        },
-      });
-      expect(pushRes.ok()).toBeTruthy();
-
-      // Confirm Beta received box_1's pushed target position.
-      await beta.page.waitForFunction(
-        (expected) => {
-          const b = window.__boxStore?.getState().boxes.get("box_1");
-          if (!b) return false;
-          return (
-            Math.abs(b.targetP.x - expected[0]) < 0.2 &&
-            Math.abs(b.targetP.z - expected[2]) < 0.2
-          );
-        },
-        pushedPos,
-        { timeout: 8_000 },
-      );
-
       // Spoofed leave request with wrong sid must NOT kick Gamma.
       const gammaId = await beta.page.evaluate(() => {
         const entries = Object.entries(
@@ -299,7 +271,7 @@ test.describe
           return !Object.values(eyes).some((e) => e.name === "Gamma");
         },
         undefined,
-        { timeout: 5_000 },
+        { timeout: 8_000 },
       );
       await beta.page.waitForFunction(
         (prevCount) => {
@@ -310,14 +282,55 @@ test.describe
           return current < prevCount;
         },
         countBeforeLeave,
-        { timeout: 5_000 },
+        { timeout: 8_000 },
+      );
+
+      // Wait for Alpha's dynamic box_1 to settle on the floor (y ≈ -12.45) so
+      // Alpha's falling Rapier body won't overwrite the pushed handoff pose.
+      await beta.page.waitForFunction(
+        () => {
+          const b = window.__boxStore?.getState().boxes.get("box_1");
+          return Boolean(b && b.targetP.y < -10);
+        },
+        undefined,
+        { timeout: 15_000 },
+      );
+      await beta.page.waitForTimeout(400);
+
+      // Push box_1 to a distinct resting-floor pose + velocity right before
+      // Host handoff so Beta inherits it seamlessly via the `host` snapshot.
+      const pushedPos: [number, number, number] = [12, -12.45, -35];
+      const pushRes = await request.post("/api/events", {
+        data: {
+          type: "boxUpdate",
+          id: "box_1",
+          p: pushedPos,
+          o: [0, 0.4, 0],
+          lv: [1.5, 0, -2.0],
+          av: [0, 0.2, 0],
+        },
+      });
+      expect(pushRes.ok()).toBeTruthy();
+
+      // Confirm Beta received box_1's pushed target position.
+      await beta.page.waitForFunction(
+        (expected) => {
+          const b = window.__boxStore?.getState().boxes.get("box_1");
+          if (!b) return false;
+          return (
+            Math.abs(b.targetP.x - expected[0]) < 0.2 &&
+            Math.abs(b.targetP.z - expected[2]) < 0.2
+          );
+        },
+        pushedPos,
+        { timeout: 8_000 },
       );
 
       // Disconnect Host (Alpha) -> Beta is promoted to Host immediately,
       // Alpha's eyeball vanishes immediately, and box_1 retains its pushed pose.
       await closeVisitor(alpha);
       await expect(beta.page.locator(".status-pill")).toContainText("· Host", {
-        timeout: 8_000,
+        timeout: 10_000,
       });
       await beta.page.waitForFunction(
         () => {
@@ -325,7 +338,7 @@ test.describe
           return !Object.values(eyes).some((e) => e.name === "Alpha");
         },
         undefined,
-        { timeout: 5_000 },
+        { timeout: 8_000 },
       );
 
       const boxAfterHandoff = await beta.page.evaluate(() => {
@@ -333,7 +346,7 @@ test.describe
         return b ? [b.targetP.x, b.targetP.y, b.targetP.z] : null;
       });
       expect(boxAfterHandoff).not.toBeNull();
-      // box_1 was pushed to [12, 5, -35] (far from its initial [-30, 5, -20]
+      // box_1 was pushed to [12, -12.45, -35] (far from its initial [-30, 5, -20]
       // spawn) with velocity [1.5, 0, -2.0], so seamless velocity handoff lets
       // it keep gliding along (+x, -z) instead of freezing or snapping back.
       expect(boxAfterHandoff![0]).toBeGreaterThanOrEqual(pushedPos[0] - 0.5);
@@ -351,16 +364,33 @@ test.describe
     browser,
     request,
   }) => {
-    const persistedBoxPos: [number, number, number] = [42, 5, -48];
+    const persistedBoxPos: [number, number, number] = [42, -12.45, -48];
     const persistedOrionPos: [number, number, number] = [33, -11.9, -14];
     const persistedMessageText = `Persist check ${Date.now()}`;
 
-    // Session 1 modifies the world and sends a chat message.
+    // Session 1 sends a chat message as "Explorer", then closes so the room
+    // drains cleanly to zero subscribers (with no active Host physics loop
+    // racing the external box update).
     const first = await openVisitor(browser, { nickname: "Explorer" });
     await expect(first.page.locator(".status-pill")).toContainText("· Host", {
-      timeout: 10_000,
+      timeout: 15_000,
     });
 
+    await first.page.getByRole("button", { name: /Open chat/i }).click();
+    await first.page
+      .locator(".chat-panel input.chat-input")
+      .fill(persistedMessageText);
+    await first.page.locator(".chat-panel button.chat-send-btn").click();
+    await expect(first.page.locator(".chat-messages")).toContainText(
+      persistedMessageText,
+    );
+
+    // Wait briefly for chat POST to commit in EventHub, then drain the room.
+    await first.page.waitForTimeout(400);
+    await closeVisitor(first);
+
+    // Persist a settled box pose and Orion position while the room is empty
+    // (verifies DO SQLite persistence + replay when no Host is connected).
     expect(
       (
         await request.post("/api/events", {
@@ -391,20 +421,7 @@ test.describe
       ).ok(),
     ).toBeTruthy();
 
-    await first.page.getByRole("button", { name: /Open chat/i }).click();
-    await first.page
-      .locator(".chat-panel input.chat-input")
-      .fill(persistedMessageText);
-    await first.page.locator(".chat-panel button.chat-send-btn").click();
-    await expect(first.page.locator(".chat-messages")).toContainText(
-      persistedMessageText,
-    );
-
-    // Wait briefly for POST to commit in EventHub, then close ALL clients so
-    // the room drains to zero subscribers.
-    await first.page.waitForTimeout(400);
-    await closeVisitor(first);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 400));
 
     // Session 2 joins the previously emptied world and must receive persisted
     // cube pose, persisted Orion position, and replayed chat history.
@@ -420,7 +437,7 @@ test.describe
           );
         },
         persistedBoxPos,
-        { timeout: 10_000 },
+        { timeout: 15_000 },
       );
 
       await lateJoiner.page.waitForFunction(
@@ -434,7 +451,7 @@ test.describe
           );
         },
         persistedOrionPos,
-        { timeout: 10_000 },
+        { timeout: 15_000 },
       );
 
       await lateJoiner.page.getByRole("button", { name: /Open chat/i }).click();

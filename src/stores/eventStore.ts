@@ -46,6 +46,7 @@ const sendLeaveBeacon = (clientId: string, streamToken: string): void => {
 interface EventStoreState {
   isConnected: boolean;
   connectedAt: number;
+  connectionSeq: number;
   hostId: string | null;
   agents: AIAgent[];
   eventSourceInstance: EventSource | null;
@@ -100,6 +101,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
     return {
       isConnected: false,
       connectedAt: Date.now(),
+      connectionSeq: 0,
       hostId: null,
       agents: getAIAgents(),
       eventSourceInstance: null,
@@ -123,7 +125,11 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
         });
 
         es.onopen = () => {
-          set({ isConnected: true, connectedAt: Date.now() });
+          set((state) => {
+            state.isConnected = true;
+            state.connectedAt = Date.now();
+            state.connectionSeq += 1;
+          });
         };
         es.onmessage = (event: MessageEvent) => get()._handleMessage(event);
         es.onerror = (event: Event) => get()._handleError(event);

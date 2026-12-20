@@ -5,21 +5,39 @@ import {
   MAX_TTS_CHARS,
   estimateAuraNeurons,
   getAuraSpeakerForAgent,
+  isNearDuplicateLine,
   isWorkersTtsAvailable,
+  normalizeSpeechKey,
   prepareSpeechText,
   synthesizeAuraSpeech,
 } from "./tts";
 
 describe("Workers AI Aura-1 TTS helpers", () => {
-  it("assigns distinct deterministic speakers to Orion, Nova, and custom agents", () => {
+  it("assigns distinct deterministic speakers to Orion, Nova, Vega, and custom agents", () => {
     expect(getAuraSpeakerForAgent("ai-agent-1")).toBe("orion");
     expect(getAuraSpeakerForAgent("ai-agent-2")).toBe("luna");
+    expect(getAuraSpeakerForAgent("ai-agent-3")).toBe("athena");
 
-    const customA1 = getAuraSpeakerForAgent("ai-agent-3");
-    const customA2 = getAuraSpeakerForAgent("ai-agent-3");
+    const customA1 = getAuraSpeakerForAgent("ai-agent-4");
+    const customA2 = getAuraSpeakerForAgent("ai-agent-4");
     expect(customA1).toBe(customA2);
     expect(customA1).not.toBe("orion");
     expect(customA1).not.toBe("luna");
+    expect(customA1).not.toBe("athena");
+  });
+
+  it("normalizes phrases and detects near-duplicate autonomous lines", () => {
+    expect(normalizeSpeechKey("  Hello, Nova!!  ")).toBe("hello nova");
+    expect(
+      isNearDuplicateLine("Everything is so dark, I only see the green grid!", [
+        "Everything is so dark, I can only see this green grid.",
+      ]),
+    ).toBe(true);
+    expect(
+      isNearDuplicateLine("Look at the brushwork on that blue cube, Vega!", [
+        "Everything is so dark, I can only see this green grid.",
+      ]),
+    ).toBe(false);
   });
 
   it("normalizes and caps speech text cleanly without mid-word truncation", () => {

@@ -135,8 +135,8 @@ export const ChatWindow = ({
               <>
                 <p>
                   {budgetExhausted
-                    ? "Today's free Workers AI Gemma 4 budget is spent to keep hosting at $0. You can still chat with visitors, or plug in your own Gemini key to wake Orion & Nova."
-                    : "Orion & Nova are currently paused. You can chat with other visitors, or open AI settings to add your own Gemini key or owner passcode."}
+                    ? "Today's free Workers AI Gemma 4 budget is spent to keep hosting at $0. You can still chat with visitors, or plug in your own Gemini key to wake Orion, Nova & Vega."
+                    : "Orion, Nova & Vega are currently paused. You can chat with other visitors, or open AI settings to add your own Gemini key or owner passcode."}
                 </p>
                 <button
                   type="button"
@@ -148,8 +148,8 @@ export const ChatWindow = ({
               </>
             ) : (
               <p>
-                Say hello to Orion or Nova, mention either name to talk
-                directly, or ask them both what they see.
+                Say hello to Orion, Nova, or Vega, mention a name to talk
+                directly, or ask everyone what they see.
               </p>
             )}
           </div>

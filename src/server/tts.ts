@@ -30,8 +30,10 @@ export const AURA_SPEAKERS = [
 
 export type AuraSpeaker = (typeof AURA_SPEAKERS)[number];
 
-// Remaining pool for any custom configured AI agents beyond Orion & Nova.
-const EXTRA_AGENT_SPEAKERS: readonly AuraSpeaker[] = AURA_SPEAKERS.slice(2);
+// Remaining pool for any custom configured AI agents beyond Orion, Nova & Vega.
+const EXTRA_AGENT_SPEAKERS: readonly AuraSpeaker[] = AURA_SPEAKERS.filter(
+  (s) => s !== "orion" && s !== "luna" && s !== "athena",
+);
 
 export interface WorkersTtsEnvLike {
   AI?: Env["AI"] | undefined;
@@ -60,11 +62,13 @@ export const isWorkersTtsAvailable = (env?: WorkersTtsEnvLike): boolean => {
 };
 
 // Deterministically assign distinct natural Deepgram voices: Orion gets the
-// crisp male `orion` voice, Nova gets the clear female `luna` voice, and any
-// additional custom agents hash cleanly across the remaining 10 voices.
+// crisp male `orion` voice, Nova gets the bright female `luna` voice, Vega gets
+// the warm expressive `athena` voice, and any additional custom agents hash
+// cleanly across the remaining 9 voices.
 export const getAuraSpeakerForAgent = (agentId: string): AuraSpeaker => {
   if (agentId === "ai-agent-1") return "orion";
   if (agentId === "ai-agent-2") return "luna";
+  if (agentId === "ai-agent-3") return "athena";
   let hash = 0;
   for (let i = 0; i < agentId.length; i++) {
     hash = (hash * 31 + agentId.charCodeAt(i)) | 0;
@@ -85,6 +89,75 @@ export const prepareSpeechText = (raw: string): string => {
     sliced.lastIndexOf(" "),
   );
   return (lastBreak > 40 ? sliced.slice(0, lastBreak) : sliced).trim();
+};
+
+// Normalize speech text into a canonical lowercase alphanumeric key for
+// exact-phrase audio reuse and near-duplicate suppression.
+export const normalizeSpeechKey = (raw: string): string =>
+  raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const SPEECH_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "is",
+  "are",
+  "am",
+  "i",
+  "im",
+  "it",
+  "its",
+  "to",
+  "of",
+  "in",
+  "on",
+  "at",
+  "and",
+  "or",
+  "but",
+  "so",
+  "just",
+  "this",
+  "that",
+]);
+
+const contentWordSet = (normalized: string): Set<string> => {
+  const tokens = normalized
+    .split(" ")
+    .filter((word) => word.length > 1 && !SPEECH_STOP_WORDS.has(word));
+  return new Set(tokens);
+};
+
+// Detects when an agent's new autonomous line essentially repeats one of its
+// recent lines (exact normalized match or >= 0.72 Jaccard token overlap on
+// phrases with >= 4 content words) so we skip spam and save Aura-1 Neurons.
+export const isNearDuplicateLine = (
+  candidate: string,
+  recentLines: readonly string[],
+): boolean => {
+  const candNorm = normalizeSpeechKey(candidate);
+  if (!candNorm) return true;
+  const candWords = contentWordSet(candNorm);
+
+  for (const prev of recentLines) {
+    const prevNorm = normalizeSpeechKey(prev);
+    if (!prevNorm) continue;
+    if (candNorm === prevNorm) return true;
+    if (candWords.size < 4) continue;
+    const prevWords = contentWordSet(prevNorm);
+    if (prevWords.size < 4) continue;
+    let intersection = 0;
+    for (const w of candWords) {
+      if (prevWords.has(w)) intersection += 1;
+    }
+    const union = candWords.size + prevWords.size - intersection;
+    if (union > 0 && intersection / union >= 0.72) return true;
+  }
+  return false;
 };
 
 // Cloudflare bills @cf/deepgram/aura-1 at $0.015 / 1k chars ≈ 1,363.64 Neurons

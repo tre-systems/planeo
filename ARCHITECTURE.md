@@ -425,32 +425,40 @@ the unified tick drives two cadences:
   starting ~2.5 s after entry; paused when the tab is hidden or idle for 3 min),
   guarded by a per-agent in-flight lock: send the latest thumbnail (capped at
   64 KB), the last 10 chat messages, and the agent's self state (position,
-  heading, its last 5 actions, and a compact rolling `memorySummary` <= 400 chars
-  built by `domain/agentMemory.ts` from evicted actions, explored XZ bounds, and
-  model `memoryNote`s) to the Worker's `POST /api/ai/decision` route (through
-  [`src/lib/aiClient.ts`](src/lib/aiClient.ts)), then apply the returned action
-  locally — `move` translates along the forward vector by `distance × 10`;
-  `turn` rotates the look-at about Y by `degrees`. The new position is reported
-  back over WebSockets. A refusal (`unauthorized`/`rate-limited`) backs the agent off
-  for 60 s and refreshes `/api/ai/status`.
+  heading, compact `nearbySummary` spatial radar built by
+  `hooks/agentSpatialContext.ts` with relative bearings/distances to nearby
+  agents, human visitors, and colored art cubes, its last 5 actions, and a
+  compact rolling `memorySummary` <= 400 chars built by `domain/agentMemory.ts`
+  and synced to DO SQLite) to the Worker's `POST /api/ai/decision` route
+  (through [`src/lib/aiClient.ts`](src/lib/aiClient.ts)), then apply the
+  returned action locally — `move` translates along the forward vector by
+  `distance × 10` (clamped inside `ARENA_RADIUS = 120`, gently turning gaze
+  inward at the rim); `turn` rotates the look-at about Y by `degrees`. The new
+  position and updated memory are reported back over WebSockets. A refusal
+  (`unauthorized`/`rate-limited`) backs the agent off for 60 s and refreshes
+  `/api/ai/status`.
 
 [`generateAiActionAndChat`](src/server/ai.ts) is the server side, behind
-`POST /api/ai/decision` ([`src/server/routes.ts`](src/server/routes.ts)). The
-static "newly-awakened, disoriented" persona goes in `systemInstruction`
-(byte-identical every call, so changing parts come last for implicit prefix
-caching); the dynamic turn (name, pose, rolling long-term memory, recent
+`POST /api/ai/decision` ([`src/server/routes.ts`](src/server/routes.ts)). A
+shared behavioral prefix plus per-agent persona (`buildAgentSystemInstruction`
+in `aiDecisionPrompt.ts`: **Orion** the analytical explorer, **Nova** the witty
+art critic, **Vega** the warm storyteller) goes in `systemInstruction`; the
+dynamic turn (name, pose, spatial radar, rolling long-term memory, recent
 actions, chat history, then the image) goes in the user content. Default
 Workers AI calls constrain decoding via OpenAI-compatible `response_format`
-`json_schema` (`enable_thinking: false`, `max_tokens: 220`, compact single
+`json_schema` (`enable_thinking: false`, `max_tokens: 240`, compact single
 `amount` action normalized into `AIResponseSchema`); optional BYOK/owner Gemini
 calls constrain decoding via Gemini `responseSchema` (`ThinkingLevel.MINIMAL`,
 `temperature 0.4`, `maxOutputTokens 320`). Both paths validate the parsed JSON
 against `AIResponseSchema` (`{ chatMessage?, memoryNote?, action }`), which
-enforces the ranges and lengths JSON Schema cannot express. If there is a chat
-message it is persisted and broadcast through the `EventHub` DO via the
-`EVENT_HUB` binding (on the `env` threaded from `worker.ts`) before returning
-the action. Pacing is coordinated by `useAIAgentController` (10 s per agent,
-staggered ~5 s apart) backed by the DO's per-agent cooldown.
+enforces the ranges and lengths JSON Schema cannot express. Routine
+repositioning turns may emit `chatMessage: ""`, and server-side near-duplicate
+suppression (`isNearDuplicateLine` in `src/server/tts.ts`) skips broadcasting
+repetitive lines while still executing the movement action. Non-duplicate chat
+messages are persisted and broadcast through `EventHub` via the `EVENT_HUB`
+binding before returning the action. Pacing scales cleanly with roster size
+(`max(12 s, agents.length × 6 s)` — `18 s` per agent with 3 agents, keeping a
+steady ~6 s turn rhythm) backed by the DO's per-agent cooldown.
 
 ### Text chat replies
 
@@ -473,28 +481,30 @@ for all viewers through [`EventHub.getOrSynthesizeAgentAudio`](src/server/eventH
 behind `GET /api/tts/:messageId` ([`src/server/routes.ts`](src/server/routes.ts)):
 
 - **Distinct voices per agent:** `ai-agent-1` (**Orion**) maps to Deepgram's
-  `orion` voice, `ai-agent-2` (**Nova**) maps to `luna`, and any additional
-  configured agents hash deterministically across the remaining 10 Aura-1
-  speakers.
+  `orion` voice, `ai-agent-2` (**Nova**) maps to `luna`, `ai-agent-3` (**Vega**)
+  maps to `athena`, and any additional configured agents hash deterministically
+  across the remaining 9 Aura-1 speakers.
 - **Exactly-once global synthesis & caching:** `GET /api/tts/:messageId` checks
   Cloudflare Edge Cache (`caches.default`, 24 h immutable TTL) first, then calls
   `EventHub.getOrSynthesizeAgentAudio(messageId)`. Inside the single global DO,
   only real AI agent messages in `recentChat` are eligible (arbitrary-text
   `POST /api/tts` returns `405` and human messages return `404`, preventing
   open-proxy abuse). Concurrent viewer requests await one shared in-flight
-  Promise, and the resulting MP3 (capped at 240 input chars, single-attempt) is
-  stored in the 20-entry `chat_audio` SQLite BLOB cache + DO memory cache.
+  Promise, identical `(speaker, normalizedText)` phrases reuse cached MP3 bytes
+  without re-synthesizing, and new MP3s (capped at 240 input chars, single
+  attempt) are stored in the 20-entry `chat_audio` SQLite BLOB cache + DO memory
+  cache.
 - **Shared free-tier Neuron budget:** Each Aura-1 synthesis atomically reserves
   Neurons (`ceil(chars * 1.45)`, ~6% above Cloudflare's 1,364 Neurons/1k chars
   list rate) inside the same 24-hour DO SQLite `usage_log` ceiling as Gemma 4
-  (`7,500` combined Neurons/24h, plus `60`/hr and `200`/24h TTS clip caps),
+  (`7,500` combined Neurons/24h, plus `100`/hr and `200`/24h TTS clip caps),
   keeping total Workers AI spend strictly inside the 10,000 free Neurons/day
   allowance.
 - **Sequential playback & controls:** Clicking `Click to Start` primes a shared
   `HTMLAudioElement` via [`audioQueue.ts`](src/lib/audioQueue.ts), and
   [`ChatMessage.tsx`](src/components/ChatMessage.tsx) automatically fetches and
   queues live AI agent utterances (skipping historical messages from before
-  Start) so Orion and Nova speak sequentially without overlapping. Each message
+  Start) so Orion, Nova, and Vega speak sequentially without overlapping. Each message
   caches its decoded MP3 blob locally for instant Replay, exposes playback
   status/controls (`Voice`, `Stop`, `▶ Play`, `↻ Replay`), and syncs with the
   one-click `Voice On` / `Muted` toggle in both `WorldStatusBar` and `ChatWindow`.
@@ -553,8 +563,8 @@ variables are build-time: Vite inlines them into the client bundle from
 | Variable                      | Required | Purpose                                                                                                                                                                                                 | Set via          | Default                         |
 | ----------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------- |
 | `GOOGLE_AI_API_KEY`           | no       | Optional Gemini API key (owner/open sessions only; never used by public free-tier callers).                                                                                                             | secret           | —                               |
-| `AI_AGENTS_CONFIG`            | no       | JSON array of `{ id, displayName }` agents. The DO broadcasts the parsed roster on `host` events so connected clients stay synchronized; set `VITE_AI_AGENTS_CONFIG` for matching pre-connect defaults. | `wrangler.jsonc` | Orion + Nova                    |
-| `VITE_AI_AGENTS_CONFIG`       | no       | Optional build-time JSON matching `AI_AGENTS_CONFIG` before the WebSocket `host` event arrives.                                                                                                         | `.env` at build  | Orion + Nova                    |
+| `AI_AGENTS_CONFIG`            | no       | JSON array of `{ id, displayName }` agents. The DO broadcasts the parsed roster on `host` events so connected clients stay synchronized; set `VITE_AI_AGENTS_CONFIG` for matching pre-connect defaults. | `wrangler.jsonc` | Orion + Nova + Vega             |
+| `VITE_AI_AGENTS_CONFIG`       | no       | Optional build-time JSON matching `AI_AGENTS_CONFIG` before the WebSocket `host` event arrives.                                                                                                         | `.env` at build  | Orion + Nova + Vega             |
 | `TOTAL_AGENTS`                | no       | How many agents get eye positions.                                                                                                                                                                      | `wrangler.jsonc` | `0`                             |
 | `NUMBER_OF_BOXES`             | no       | Physics cubes to spawn.                                                                                                                                                                                 | `wrangler.jsonc` | `5`                             |
 | `VITE_TTS_ENABLED`            | no       | Set to `"false"` to build a client that never requests agent speech.                                                                                                                                    | `.env` at build  | enabled                         |

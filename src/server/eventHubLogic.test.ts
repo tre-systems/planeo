@@ -298,21 +298,31 @@ describe("buildAgentSeedEyes", () => {
     { id: "a3", displayName: "Vega" },
   ];
 
-  it("seeds up to totalAgents, alternating left/right of the origin", () => {
-    const eyes = buildAgentSeedEyes(agents, 2, -11.9, now);
-    expect(eyes).toHaveLength(2);
+  it("seeds up to totalAgents in a gallery arc facing the center cubes", () => {
+    const eyes = buildAgentSeedEyes(agents, 3, -11.9, now);
+    expect(eyes).toHaveLength(3);
     expect(eyes[0]).toMatchObject({
       v: WIRE_FORMAT_VERSION,
       id: "a1",
       name: "Orion",
-      p: [20, -11.9, 5],
+      p: [24, -11.9, 14],
     });
     expect(eyes[1]).toMatchObject({
       v: WIRE_FORMAT_VERSION,
       id: "a2",
       name: "Nova",
-      p: [-40, -11.9, 5],
+      p: [-26, -11.9, 14],
     });
+    expect(eyes[2]).toMatchObject({
+      v: WIRE_FORMAT_VERSION,
+      id: "a3",
+      name: "Vega",
+      p: [0, -11.9, 34],
+    });
+    // Each seeded agent faces inward toward the cubes around (0, y, -20).
+    for (const eye of eyes) {
+      expect(eye.l![2]).toBeLessThan(eye.p![2]);
+    }
   });
 
   it("seeds none when totalAgents is 0", () => {

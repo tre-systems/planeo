@@ -37,7 +37,7 @@
   //   GOOGLE_VISION_MODEL override the model defaults without code changes.
   "vars": {
     "NUMBER_OF_BOXES": "5",
-    "TOTAL_AGENTS": "2",
+    "TOTAL_AGENTS": "3",
     "AI_AGENTS_CONFIG": "",
     "WORLD_WRITE_TOKEN": "",
     "AI_ACCESS_TOKEN": "",

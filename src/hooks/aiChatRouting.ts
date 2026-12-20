@@ -8,7 +8,7 @@ import type { AIAgent } from "@/domain/config";
 const MAX_RESPONDERS_PER_MESSAGE = 2;
 
 const GROUP_ADDRESS_PATTERN =
-  /\b(both|everyone|everybody|you two|you all|all of you|agents|guys|folks|y'all)\b/i;
+  /\b(both|everyone|everybody|you two|you three|you all|all of you|all three|agents|guys|folks|y'all)\b/i;
 
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

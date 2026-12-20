@@ -52,6 +52,8 @@ export const AgentSelfStateSchema = z.object({
   // Compact rolling summary covering decisions evicted past the 5-action
   // window plus salient observations.
   memorySummary: z.string().max(400).optional(),
+  // Compact relative bearings/distances to nearby agents, visitors, and cubes.
+  nearbySummary: z.string().max(420).optional(),
 });
 
 export type AgentSelfState = z.infer<typeof AgentSelfStateSchema>;

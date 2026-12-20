@@ -14,6 +14,7 @@ export type AIAgent = z.infer<typeof AIAgentSchema>;
 export const DEFAULT_AGENTS: AIAgent[] = [
   { id: "ai-agent-1", displayName: "Orion" },
   { id: "ai-agent-2", displayName: "Nova" },
+  { id: "ai-agent-3", displayName: "Vega" },
 ];
 
 // Parse an integer config value, falling back when missing / invalid / negative.

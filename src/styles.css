@@ -9,6 +9,7 @@
   --accent-dim: rgba(74, 222, 128, 0.14);
   --accent-orion: #38bdf8;
   --accent-nova: #c084fc;
+  --accent-vega: #34d399;
   --accent-warn: #fbbf24;
   --accent-error: #f87171;
   --text-primary: #eef4f5;
@@ -292,7 +293,9 @@ body {
 }
 
 .agent-view-card {
-  width: clamp(132px, 30vw, 192px);
+  width: clamp(104px, 29vw, 176px);
+  flex: 0 1 auto;
+  min-inline-size: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-accent);
   background: var(--surface-solid);
@@ -737,6 +740,10 @@ body {
 
 .chat-sender--nova {
   color: var(--accent-nova);
+}
+
+.chat-sender--vega {
+  color: var(--accent-vega);
 }
 
 .chat-sender--self {

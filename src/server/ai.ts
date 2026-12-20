@@ -28,9 +28,10 @@ import { log } from "../lib/log";
 import { retry } from "../lib/retry";
 
 import {
-  agentSystemInstruction,
   aiResponseGeminiSchema,
+  buildAgentSystemInstruction,
   buildSituation,
+  getAgentPersona,
 } from "./aiDecisionPrompt";
 import {
   agentDecisionTooSoon,
@@ -42,6 +43,7 @@ import {
   getActiveVisionModelName,
   getGoogleAIClient,
 } from "./googleAI";
+import { isNearDuplicateLine } from "./tts";
 import {
   ESTIMATED_CHAT_NEURONS,
   ESTIMATED_VISION_NEURONS,
@@ -95,6 +97,11 @@ export const resolveAiProvider = (
   if (workersAiOk) return "workers-ai";
   if (hasServerGeminiKey) return "gemini";
   return null;
+};
+
+const stripSpeakerPrefix = (text: string, agentName: string): string => {
+  const escaped = agentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`^${escaped}\\s*:\\s*`, "i"), "").trim();
 };
 
 const clampHistoryForPrompt = (messages: Message[]): Message[] =>
@@ -181,12 +188,13 @@ export const generateAiChatMessage = async (
   }
 
   const agentName = senderDisplayName({ userId: aiUserId });
+  const persona = getAgentPersona(aiUserId, agentName);
   const boundedMemory =
     memorySummary && memorySummary.trim().length > 0
       ? memorySummary.trim().slice(0, 400)
       : undefined;
 
-  const systemInstruction = `You are ${agentName}, an AI entity sharing a surreal 3D world of glowing grid floors and giant art cubes with humans and other AI entities. Respond as ${agentName} only — never prefix your message with a speaker name or speak for another entity. Keep your reply concise (one or two natural sentences).${boundedMemory ? `\nYour memory from exploring the world: ${boundedMemory}` : ""}`;
+  const systemInstruction = `You are ${agentName}, ${persona.role}, sharing a neon-grid 3D art gallery of giant painted cubes with fellow AI eyeballs and human visitors. ${persona.voiceStyle} Respond as ${agentName} only — never prefix your message with a speaker name or speak for another entity. Keep your reply concise (one or two natural sentences).${boundedMemory ? `\nYour memory from exploring the world: ${boundedMemory}` : ""}`;
 
   const prompt =
     clampHistoryForPrompt(validated.data)
@@ -208,11 +216,16 @@ export const generateAiChatMessage = async (
     }
 
     if (aiResponseText && aiResponseText.trim()) {
+      const cleanedText = stripSpeakerPrefix(aiResponseText, agentName).slice(
+        0,
+        400,
+      );
+      if (!cleanedText) return actionError("unavailable");
       const aiMessage: Message = {
         id: crypto.randomUUID(),
         userId: aiUserId,
         name: agentName,
-        text: aiResponseText.trim().slice(0, 400),
+        text: cleanedText,
         timestamp: Date.now(),
       };
       await postChatMessageToEvents(env, aiMessage);
@@ -298,6 +311,10 @@ export const generateAiActionAndChat = async (
 
   const agent = getAIAgentById(aiAgentId);
   const agentDisplayName = agent?.displayName || aiAgentId;
+  const systemInstruction = buildAgentSystemInstruction(
+    aiAgentId,
+    agentDisplayName,
+  );
 
   const situation = buildSituation(
     agentDisplayName,
@@ -317,7 +334,7 @@ export const generateAiActionAndChat = async (
     if (provider === "workers-ai") {
       const result = await runWorkersAiDecision(
         env,
-        agentSystemInstruction,
+        systemInstruction,
         situation,
         imageDataUrl,
       );
@@ -337,7 +354,7 @@ export const generateAiActionAndChat = async (
       // Minimal thinking keeps latency sub-second and stops hidden thinking
       // tokens from inflating output token spend on Gemini 3.x models.
       const config: GenerateContentConfig = {
-        systemInstruction: agentSystemInstruction,
+        systemInstruction,
         temperature: 0.4,
         topP: 0.7,
         topK: 20,
@@ -380,14 +397,35 @@ export const generateAiActionAndChat = async (
     }
 
     if (validatedResponse.chatMessage) {
-      const aiChatMessage: Message = {
-        id: crypto.randomUUID(),
-        userId: aiAgentId,
-        name: agentDisplayName,
-        text: validatedResponse.chatMessage,
-        timestamp: Date.now(),
-      };
-      await postChatMessageToEvents(env, aiChatMessage);
+      const cleanedChat = stripSpeakerPrefix(
+        validatedResponse.chatMessage,
+        agentDisplayName,
+      );
+      const recentSameAgentLines = validatedHistory.data
+        .filter((m) => m.userId === aiAgentId)
+        .slice(-3)
+        .map((m) => m.text);
+      const recentAnyLines = validatedHistory.data.slice(-4).map((m) => m.text);
+      if (
+        cleanedChat &&
+        !isNearDuplicateLine(cleanedChat, [
+          ...recentSameAgentLines,
+          ...recentAnyLines,
+        ])
+      ) {
+        const aiChatMessage: Message = {
+          id: crypto.randomUUID(),
+          userId: aiAgentId,
+          name: agentDisplayName,
+          text: cleanedChat,
+          timestamp: Date.now(),
+        };
+        await postChatMessageToEvents(env, aiChatMessage);
+      } else {
+        log.debug("ai.action", "Suppressed near-duplicate autonomous line", {
+          agent: agentDisplayName,
+        });
+      }
     }
 
     return actionOk(validatedResponse);

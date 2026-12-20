@@ -228,8 +228,15 @@ export const buildInitialBoxes = (
   return boxes;
 };
 
-// Starting eye positions for the configured agents (up to totalAgents), spread
-// alternately left/right of the origin along X.
+// Starting eye positions for configured agents arranged in an arc facing the
+// art gallery at (0, eyeY, -20) so all agents immediately see cubes and each
+// other on join instead of staring past the gallery into outer void.
+const AGENT_SEED_POSITIONS: ReadonlyArray<readonly [number, number]> = [
+  [24, 14], // Orion (east wing)
+  [-26, 14], // Nova (west wing)
+  [0, 34], // Vega (south center)
+];
+
 export const buildAgentSeedEyes = (
   agents: AIAgent[],
   totalAgents: number,
@@ -237,13 +244,22 @@ export const buildAgentSeedEyes = (
   now: number,
 ): EyeUpdateType[] =>
   agents.slice(0, totalAgents).map((agent, index) => {
-    const x = 20 * (index + 1) * (index % 2 === 0 ? 1 : -1);
+    const preset = AGENT_SEED_POSITIONS[index];
+    const [x, z] = preset
+      ? preset
+      : [20 * (index + 1) * (index % 2 === 0 ? 1 : -1), 20];
+    // Aim 10 units from spawn toward the gallery center (0, eyeY, -20).
+    const dx = -x;
+    const dz = -20 - z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const lookX = Math.round((x + (dx / dist) * 10) * 100) / 100;
+    const lookZ = Math.round((z + (dz / dist) * 10) * 100) / 100;
     return {
       v: WIRE_FORMAT_VERSION,
       type: "eyeUpdate",
       id: agent.id,
-      p: [x, eyeY, 5],
-      l: [x, eyeY, 0],
+      p: [x, eyeY, z],
+      l: [lookX, eyeY, lookZ],
       name: agent.displayName,
       t: now,
     };

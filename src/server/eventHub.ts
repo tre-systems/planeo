@@ -53,6 +53,7 @@ import {
   estimateAuraNeurons,
   getAuraSpeakerForAgent,
   isWorkersTtsAvailable,
+  normalizeSpeechKey,
   prepareSpeechText,
   synthesizeAuraSpeech,
 } from "./tts";
@@ -131,6 +132,8 @@ export class EventHub extends DurableObject<Env> {
   private readonly recentChat: ChatMessageEventType[] = [];
   private readonly cooldowns = new Map<string, number>();
   private readonly audioCache = new Map<string, CachedAudioEntry>();
+  // Reuse identical (speaker, normalizedText) clips without burning Aura-1 again.
+  private readonly audioByTextKey = new Map<string, CachedAudioEntry>();
   private readonly inFlightAudio = new Map<string, Promise<AgentAudioResult>>();
 
   private boxesInitialized = false;
@@ -411,8 +414,15 @@ export class EventHub extends DurableObject<Env> {
 
     const dbHit = this.readPersistedAudio(messageId);
     if (dbHit) {
-      this.rememberAudio(messageId, dbHit);
+      this.rememberAudio(messageId, dbHit, msg.text);
       return { ok: true, ...dbHit, cached: true };
+    }
+
+    const textKey = this.buildAudioTextKey(msg.userId, msg.text);
+    const phraseHit = textKey ? this.audioByTextKey.get(textKey) : undefined;
+    if (phraseHit) {
+      this.rememberAudio(messageId, phraseHit, msg.text);
+      return { ok: true, ...phraseHit, cached: true };
     }
 
     const existingFlight = this.inFlightAudio.get(messageId);
@@ -506,17 +516,38 @@ export class EventHub extends DurableObject<Env> {
       mimeType: synthesized.mimeType,
       speaker: synthesized.speaker,
     };
-    this.rememberAudio(msg.id, entry);
+    this.rememberAudio(msg.id, entry, msg.text);
     this.persistAudio(msg.id, entry, msg.timestamp);
     return { ok: true, ...entry, cached: false };
   }
 
-  private rememberAudio(messageId: string, entry: CachedAudioEntry): void {
+  private buildAudioTextKey(agentId: string, rawText: string): string {
+    const norm = normalizeSpeechKey(prepareSpeechText(rawText));
+    if (!norm) return "";
+    return `${getAuraSpeakerForAgent(agentId)}:${norm}`;
+  }
+
+  private rememberAudio(
+    messageId: string,
+    entry: CachedAudioEntry,
+    rawText?: string,
+  ): void {
     this.audioCache.set(messageId, entry);
     while (this.audioCache.size > MAX_PERSISTED_CHAT_MESSAGES) {
       const oldestKey = this.audioCache.keys().next().value;
       if (oldestKey === undefined) break;
       this.audioCache.delete(oldestKey);
+    }
+    if (rawText) {
+      const textKey = `${entry.speaker}:${normalizeSpeechKey(prepareSpeechText(rawText))}`;
+      if (textKey.length > entry.speaker.length + 1) {
+        this.audioByTextKey.set(textKey, entry);
+        while (this.audioByTextKey.size > 40) {
+          const oldest = this.audioByTextKey.keys().next().value;
+          if (oldest === undefined) break;
+          this.audioByTextKey.delete(oldest);
+        }
+      }
     }
   }
 

@@ -34,6 +34,13 @@ describe("pickRespondingAgentIds", () => {
       "a2",
       "a3",
     ]);
+    expect(
+      pickRespondingAgentIds(
+        "What do you three think of that painting?",
+        agents,
+        "a2",
+      ),
+    ).toEqual(["a3", "a1"]);
   });
 
   it("rotates round-robin for general messages", () => {

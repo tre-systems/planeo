@@ -244,7 +244,8 @@ class SceneErrorBoundary extends React.Component<
             <h1>3D View Unavailable</h1>
             <p>
               WebGL could not initialize in this browser context. You can still
-              open chat to talk with Orion and Nova, or reload to try again.
+              open chat to talk with Orion, Nova, and Vega, or reload to try
+              again.
             </p>
           </div>
         </div>

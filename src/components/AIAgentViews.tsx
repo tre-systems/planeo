@@ -1,9 +1,10 @@
 import { useShallow } from "zustand/react/shallow";
 
+import { getEyeLabelColor } from "@/lib/eyeAppearance";
 import { useAIVisionStore } from "@/stores/aiVisionStore";
 import { useEventStore } from "@/stores/eventStore";
 
-const MAX_AI_VIEWS = 2;
+const MAX_AI_VIEWS = 3;
 
 export const AIAgentViews = ({ myId }: { myId: string }) => {
   const aiAgentViews = useAIVisionStore(useShallow((s) => s.aiAgentViews));
@@ -21,6 +22,7 @@ export const AIAgentViews = ({ myId }: { myId: string }) => {
       {visibleAgents.map((agent) => {
         const imageDataUrl = aiAgentViews[agent.id];
         const displayName = agent.displayName || agent.id;
+        const accentColor = getEyeLabelColor(agent.id);
         const placeholderText = !isConnected
           ? "Connecting…"
           : isHost
@@ -44,6 +46,14 @@ export const AIAgentViews = ({ myId }: { myId: string }) => {
               <span className="agent-view-name">
                 <span
                   className={`agent-dot${imageDataUrl ? " agent-dot--live" : ""}`}
+                  style={
+                    imageDataUrl
+                      ? {
+                          backgroundColor: accentColor,
+                          boxShadow: `0 0 8px ${accentColor}`,
+                        }
+                      : undefined
+                  }
                   aria-hidden="true"
                 />
                 <span>{displayName}</span>

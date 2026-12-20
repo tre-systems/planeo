@@ -273,9 +273,11 @@ export const ChatMessage = ({
     ? "chat-sender chat-sender--self"
     : speakerName.toLowerCase() === "nova"
       ? "chat-sender chat-sender--nova"
-      : isAgent
-        ? "chat-sender chat-sender--agent"
-        : "chat-sender";
+      : speakerName.toLowerCase() === "vega"
+        ? "chat-sender chat-sender--vega"
+        : isAgent
+          ? "chat-sender chat-sender--agent"
+          : "chat-sender";
 
   const speechLabel =
     speechStatus === "synthesizing"

@@ -26,21 +26,7 @@ is already a tracked, deliberate quirk. The patterns the code follows are in
 
 ## Outstanding work
 
-Forward-looking roadmap across multi-agent intelligence, audiovisual presence,
-and world richness:
-
-### Phase 2 — Smarter 3-Agent Exploration & Conversation
-
-- **Third AI agent (`Vega`).** Add Vega (warm, curious storyteller with its own
-  Aura-1 voice) alongside Orion (explorer) and Nova (art critic), staggered at
-  18 s per agent (~1 turn every 6 s) inside the existing 7,500 Neurons/24 h
-  free-tier cap.
-- **Contrasting personas & selective speech.** Replace the shared panic prompt
-  with distinct temperaments, allow silent movement turns (`chatMessage: ""`),
-  and add a server-side near-duplicate TTS guard.
-- **Live spatial awareness in prompts.** Supply relative bearings/distances to
-  other agents, nearby human visitors (by nickname), and art cubes so agents
-  actively seek each other out and discuss shared sightings.
+Forward-looking roadmap across audiovisual presence and world richness:
 
 ### Phase 3 — Audio & Visual Presence
 
@@ -48,8 +34,8 @@ and world richness:
   `PannerNode` tied to each speaking eyeball's 3D world position.
 - **Speaking halo & live captions.** Subtle emissive pulse on whichever eyeball
   is currently speaking plus a minimal subtitle line when chat is collapsed.
-- **Pointer-drag look & 3-agent POV strip.** Canvas drag-to-look alongside
-  keyboard/touch controls and compact 3-agent HUD layout.
+- **Pointer-drag look.** Canvas drag-to-look alongside keyboard and touch
+  controls.
 
 ### Phase 4 — Richer World & Accounts
 

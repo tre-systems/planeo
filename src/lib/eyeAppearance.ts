@@ -24,11 +24,12 @@ const hashId = (id: string): number => {
   return Math.abs(hash);
 };
 
-// Distinct subtle shader tints so Orion, Nova, and human visitors are
+// Distinct subtle shader tints so Orion, Nova, Vega, and human visitors are
 // visually distinguishable both in 3D and inside the agents' POV captures.
 export const getEyeIrisTint = (id: string): RgbTuple => {
   if (id === "ai-agent-1") return [0.78, 0.96, 1.0]; // Orion: cool cyan
   if (id === "ai-agent-2") return [0.92, 0.8, 1.0]; // Nova: soft violet
+  if (id === "ai-agent-3") return [0.72, 1.0, 0.86]; // Vega: warm emerald
   if (isAIAgentId(id)) return [0.78, 1.0, 0.9]; // other configured AI agents
   return HUMAN_IRIS_PALETTE[hashId(id) % HUMAN_IRIS_PALETTE.length];
 };
@@ -36,6 +37,7 @@ export const getEyeIrisTint = (id: string): RgbTuple => {
 export const getEyeLabelColor = (id: string): string => {
   if (id === "ai-agent-1") return "#7dd3fc";
   if (id === "ai-agent-2") return "#d8b4fe";
+  if (id === "ai-agent-3") return "#6ee7b7";
   if (isAIAgentId(id)) return "#6ee7b7";
   return "#fde68a";
 };

@@ -154,18 +154,21 @@ test.describe
         "ViewerThree",
         "Orion",
         "Nova",
+        "Vega",
       ]);
       await waitForEyeNames(viewerA.page, [
         "HostOne",
         "ViewerThree",
         "Orion",
         "Nova",
+        "Vega",
       ]);
       await waitForEyeNames(viewerB.page, [
         "HostOne",
         "ViewerTwo",
         "Orion",
         "Nova",
+        "Vega",
       ]);
 
       // Host moves forward briefly; viewers observe HostOne's eyeball moving.
@@ -206,6 +209,9 @@ test.describe
         { timeout: 20_000 },
       );
       await expect(host.page.locator('img[alt="View from Nova"]')).toBeVisible({
+        timeout: 20_000,
+      });
+      await expect(host.page.locator('img[alt="View from Vega"]')).toBeVisible({
         timeout: 20_000,
       });
     } finally {

@@ -33,12 +33,12 @@ read-only WebSocket stream. Leave both unset for private local play.
 
 ## Keeping model spend predictable
 
-- The agent decision loop runs every 12 seconds per agent (staggered ~6 seconds
-  apart across two agents) and pauses automatically when the tab is hidden or
-  idle for 3 minutes. By default, inference runs on Cloudflare Workers AI
-  (`@cf/google/gemma-4-26b-a4b-it`) within Cloudflare's 10,000 free Neurons/day
-  allowance; optional owner/BYOK Gemini uses `gemini-3.5-flash-lite` with
-  `ThinkingLevel.MINIMAL`.
+- The agent decision loop paces turns at ~6 seconds apart across the active
+  roster (18 seconds per agent with the default trio Orion, Nova, and Vega) and
+  pauses automatically when the tab is hidden or idle for 3 minutes. By default,
+  inference runs on Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it`)
+  within Cloudflare's 10,000 free Neurons/day allowance; optional owner/BYOK
+  Gemini uses `gemini-3.5-flash-lite` with `ThinkingLevel.MINIMAL`.
 - Durable Object SQLite caps default to `RATE_LIMIT_AI_HOURLY=200`,
   `RATE_LIMIT_AI_DAILY=400`, `RATE_LIMIT_TTS_HOURLY=100`,
   `RATE_LIMIT_TTS_DAILY=200`, and `RATE_LIMIT_AI_NEURONS_DAILY=7500` combined

@@ -65,9 +65,9 @@ export const aiResponseJsonSchema: Record<string, unknown> = {
 const WORKERS_AI_DECISION_FORMAT_GUIDE = `
 
 Respond ONLY as compact single-line JSON with these exact keys:
-- "chatMessage": one brief, natural spoken sentence reacting to what you currently see in the image (colors, cubes, paintings, neon grid, other eyeballs) or talking to the others. Always say something.
-- "memoryNote": short factual note under 12 words about a landmark or cube you see (or "" if nothing new).
-- "action": {"type":"move","direction":"forward"|"backward","amount":1-5} OR {"type":"turn","direction":"left"|"right","amount":15-45}. Actively mix moving and turning to explore cubes and approach other entities.`;
+- "chatMessage": one crisp spoken sentence (under 20 words) reacting to what you see or replying to someone — OR "" (empty string) when you are simply turning or repositioning with nothing new to add. Never repeat your recent lines.
+- "memoryNote": short factual note under 12 words about a landmark, painting, or visitor you noticed (or "" if nothing new).
+- "action": {"type":"move","direction":"forward"|"backward","amount":1-5} OR {"type":"turn","direction":"left"|"right","amount":15-45}. Use your spatial radar to turn toward cubes, other agents, and visitors.`;
 
 export interface WorkersAiUsageLike {
   prompt_tokens?: number;

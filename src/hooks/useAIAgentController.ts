@@ -19,24 +19,30 @@ import { roundArray } from "@/lib/utils";
 import { useAgentMemoryStore } from "@/stores/agentMemoryStore";
 import { isAiLoopAllowed, useAiControlStore } from "@/stores/aiControlStore";
 import { useAIVisionStore } from "@/stores/aiVisionStore";
+import { useBoxStore } from "@/stores/boxStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 import { useEventStore } from "@/stores/eventStore";
 import { useEyesStore } from "@/stores/eyesStore";
+import { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
 
+import { buildSpatialRadarSummary } from "./agentSpatialContext";
 import { captureView } from "./aiAgentCapture";
 import { applyAgentAction } from "./aiAgentMovement";
 
 const VISUAL_UPDATE_INTERVAL_MS = 100; // For smoother view updates (~10 FPS)
-// How often each AI thinks (LLM call). With 2 staggered agents, 12 s per agent
-// means one agent moves/speaks every ~6 s — natural spacing for 3-4 s voice
-// clips while stretching the shared free-tier Neuron budget. Only the host runs
-// the loop, alongside the server's global DO cooldown and Neuron caps.
-const DECISION_MAKING_INTERVAL_MS = 12_000;
+// Per-turn spacing target across all active agents: 6 s between turns so 2
+// agents think every 12 s and 3 agents think every 18 s — keeping per-minute
+// free-tier Neuron burn constant as the roster grows.
+const PER_AGENT_PACE_STEP_MS = 6_000;
+const MIN_DECISION_INTERVAL_MS = 12_000;
 const INITIAL_DECISION_LEAD_MS = 2_500;
 // Extra wait after the server refuses a decision (unauthorized/over budget):
 // refusals are certain to repeat, so back off well past the normal cadence.
 const REFUSAL_BACKOFF_MS = 60_000;
 const MOVEMENT_DISTANCE_MULTIPLIER = 10;
+
+const getDecisionIntervalMs = (agentCount: number): number =>
+  Math.max(MIN_DECISION_INTERVAL_MS, agentCount * PER_AGENT_PACE_STEP_MS);
 
 // Host-only agent vision & decision controller. Returns a `tickAgents(now)`
 // callback driven by the single top-level SimulationTick loop instead of
@@ -95,13 +101,10 @@ export const useAIAgentController = (myId: string) => {
           Date.now() + Math.random() * VISUAL_UPDATE_INTERVAL_MS;
       }
       if (!lastDecisionTime.current[agent.id]) {
-        const staggerMs =
-          (index * DECISION_MAKING_INTERVAL_MS) / Math.max(agents.length, 1);
+        const intervalMs = getDecisionIntervalMs(agents.length);
+        const staggerMs = (index * intervalMs) / Math.max(agents.length, 1);
         lastDecisionTime.current[agent.id] =
-          Date.now() -
-          DECISION_MAKING_INTERVAL_MS +
-          INITIAL_DECISION_LEAD_MS +
-          staggerMs;
+          Date.now() - intervalMs + INITIAL_DECISION_LEAD_MS + staggerMs;
       }
     });
 
@@ -172,6 +175,47 @@ export const useAIAgentController = (myId: string) => {
           agentState.position.z,
         ]) as [number, number];
         const memory = useAgentMemoryStore.getState().getSelfMemory(agentId);
+        // Build compact spatial radar from current eyeballs (including human
+        // visitors) and art cubes so the agent can turn toward them deliberately.
+        const rawEyes = useRawEyeEventStore.getState().eyes;
+        const managedEyes = useEyesStore.getState().managedEyes;
+        const radarEyes: Array<{
+          id: string;
+          name?: string | undefined;
+          x: number;
+          z: number;
+        }> = [];
+        const seenEyeIds = new Set<string>();
+        for (const [id, eye] of Object.entries(managedEyes)) {
+          if (eye.status === "disappearing") continue;
+          seenEyeIds.add(id);
+          radarEyes.push({
+            id,
+            name: eye.name,
+            x: eye.position.x,
+            z: eye.position.z,
+          });
+        }
+        for (const [id, eye] of Object.entries(rawEyes)) {
+          if (seenEyeIds.has(id) || !eye.p) continue;
+          radarEyes.push({ id, name: eye.name, x: eye.p[0], z: eye.p[2] });
+        }
+        const radarBoxes = Array.from(
+          useBoxStore.getState().boxes.values(),
+        ).map((box) => ({
+          id: box.id,
+          color: box.c,
+          x: box.currentP.x,
+          z: box.currentP.z,
+        }));
+        const nearbySummary = buildSpatialRadarSummary({
+          selfId: agentId,
+          position: [agentState.position.x, agentState.position.z],
+          lookAt: [agentState.lookAt.x, agentState.lookAt.z],
+          eyes: radarEyes,
+          boxes: radarBoxes,
+        });
+
         const selfState: AgentSelfState = {
           position: roundedPos,
           headingDeg:
@@ -180,6 +224,7 @@ export const useAIAgentController = (myId: string) => {
           ...(memory.memorySummary
             ? { memorySummary: memory.memorySummary }
             : {}),
+          ...(nearbySummary ? { nearbySummary } : {}),
         };
 
         log.debug("ai.controller", "Requesting decision", {
@@ -314,10 +359,10 @@ export const useAIAgentController = (myId: string) => {
           lastVisualUpdateTime.current[agent.id] = now;
         }
 
+        const decisionIntervalMs = getDecisionIntervalMs(currentAgents.length);
         if (
           allowDecisions &&
-          now - (lastDecisionTime.current[agent.id] || 0) >
-            DECISION_MAKING_INTERVAL_MS
+          now - (lastDecisionTime.current[agent.id] || 0) > decisionIntervalMs
         ) {
           if (!decisionProcessingLock.current.has(agent.id)) {
             handleAIDecisionAndAction(agent.id);

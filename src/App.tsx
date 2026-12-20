@@ -1,7 +1,6 @@
 import { nanoid } from "nanoid";
 import { useEffect, useRef, useState } from "react";
 
-import { AiAccessModal } from "@/components/AiAccessModal";
 import { ChatToggleButton } from "@/components/ChatToggleButton";
 import { ChatWindow } from "@/components/ChatWindow";
 import { LiveCaptions } from "@/components/LiveCaptions";
@@ -31,9 +30,8 @@ const HomePage = () => {
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const isChatVisible = useCommunicationStore((state) => state.isChatVisible);
   const statusLoaded = useAiControlStore((state) => state.statusLoaded);
-  const budgetExhausted = useAiControlStore(
-    (state) =>
-      state.authMode !== "byok" && isServerBudgetExhausted(state.budget),
+  const budgetExhausted = useAiControlStore((state) =>
+    isServerBudgetExhausted(state.budget),
   );
 
   useAiChat(myId);
@@ -100,7 +98,6 @@ const HomePage = () => {
           startedAt={startedAt}
         />
       </div>
-      <AiAccessModal />
     </div>
   );
 };

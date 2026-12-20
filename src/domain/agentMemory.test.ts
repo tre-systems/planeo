@@ -88,10 +88,17 @@ describe("agentMemory", () => {
       action: { type: "move", direction: "forward", distance: 3 },
       position: [12, -24],
       memoryNote: "Spotted Van Gogh painting on blue cube",
+      currentGoal: "Push blue cube onto Central Plinth",
     });
+    expect(populated.currentGoal).toBe("Push blue cube onto Central Plinth");
+    const keptGoal = recordAgentDecision(populated, {
+      action: { type: "turn", direction: "left", degrees: 20 },
+      position: [12, -24],
+    });
+    expect(keptGoal.currentGoal).toBe("Push blue cube onto Central Plinth");
     const parsed = AgentMemoryStateSchema.parse(
-      JSON.parse(JSON.stringify(populated)),
+      JSON.parse(JSON.stringify(keptGoal)),
     );
-    expect(parsed).toEqual(populated);
+    expect(parsed).toEqual(keptGoal);
   });
 });

@@ -1,22 +1,20 @@
-// Request authorization for AI and TTS routes.
+// Request authorization for AI, TTS, and owner routes.
 //
 // Access modes (evaluated in order):
 // - Valid owner bearer token (AI_ACCESS_TOKEN / WORLD_WRITE_TOKEN) or
-//   Cloudflare Access RS256 JWT -> "owner" (AI + optional server TTS)
-// - Visitor-supplied X-Gemini-Api-Key header (BYOK, Gemini routes only) -> "byok"
+//   Cloudflare Access RS256 JWT -> "owner"
 // - Public free-tier Workers AI when AI_PUBLIC_FREE_TIER === "true" and
-//   allowPublicFreeTier is enabled -> "free-tier" (Workers AI Gemma 4 ONLY,
-//   never paid Google APIs or /api/tts, strictly Neuron-capped in the DO)
+//   allowPublicFreeTier is enabled -> "free-tier" (Workers AI Gemma 4 + Aura-1
+//   TTS, strictly Neuron-capped in the DO)
 // - Self-host open mode when AI_REQUIRE_AUTH === "false" and no owner tokens
 //   are configured -> "open"
 // - Otherwise -> "denied" (fail-closed)
 import { tokensEqual } from "./tokenCompare";
 
-export type AiAuthMode = "owner" | "byok" | "free-tier" | "open" | "denied";
+export type AiAuthMode = "owner" | "free-tier" | "open" | "denied";
 
 export interface AiAuthResolution {
   mode: AiAuthMode;
-  byokApiKey?: string;
 }
 
 export interface AuthEnvLike {
@@ -28,7 +26,6 @@ export interface AuthEnvLike {
   CF_ACCESS_AUD?: string | undefined;
 }
 
-const MAX_BYOK_KEY_LENGTH = 256;
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 
 interface JwkKey extends JsonWebKey {
@@ -42,12 +39,6 @@ export const extractBearerToken = (headers: Headers): string | undefined => {
   return auth.startsWith("Bearer ")
     ? auth.slice(7).trim() || undefined
     : undefined;
-};
-
-export const extractByokKey = (headers: Headers): string | undefined => {
-  const raw = headers.get("x-gemini-api-key")?.trim();
-  if (!raw || raw.length > MAX_BYOK_KEY_LENGTH) return undefined;
-  return raw;
 };
 
 export const matchesOwnerToken = (
@@ -145,7 +136,7 @@ export const verifyCloudflareAccessJwt = async (
 export const authorizeAiRequest = async (
   headers: Headers,
   env: AuthEnvLike,
-  options: { allowByok: boolean; allowPublicFreeTier?: boolean },
+  options?: { allowPublicFreeTier?: boolean },
 ): Promise<AiAuthResolution> => {
   const bearer = extractBearerToken(headers);
   if (matchesOwnerToken(bearer, env)) {
@@ -158,15 +149,8 @@ export const authorizeAiRequest = async (
     return { mode: "owner" };
   }
 
-  if (options.allowByok) {
-    const byokKey = extractByokKey(headers);
-    if (byokKey) {
-      return { mode: "byok", byokApiKey: byokKey };
-    }
-  }
-
   if (
-    options.allowPublicFreeTier &&
+    options?.allowPublicFreeTier &&
     String(env.AI_PUBLIC_FREE_TIER ?? "") === "true"
   ) {
     return { mode: "free-tier" };

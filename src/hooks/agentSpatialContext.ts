@@ -3,9 +3,10 @@
 // agents, nearby human visitors, and art cubes so they can intentionally seek
 // each other out and greet visitors instead of wandering into empty void.
 import { isAIAgentId } from "@/domain/aiAgent";
+import { findPlinthBox, GALLERY_LANDMARKS } from "@/domain/landmarks";
 import { ARENA_RADIUS } from "@/domain/sceneConstants";
 
-const MAX_SUMMARY_CHARS = 420;
+const MAX_SUMMARY_CHARS = 580;
 const WORLD_UNITS_PER_SQUARE = 10;
 
 const HEX_COLOR_NAMES: Record<string, string> = {
@@ -135,11 +136,42 @@ export const buildSpatialRadarSummary = (
     ...cubes.slice(0, 3).map((c) => c.label),
   ];
 
-  const distFromCenter = Math.hypot(px, pz);
-  if (arenaRadius > 0 && distFromCenter > arenaRadius * 0.78) {
-    const dirToCenter = relativeDirectionLabel(fx, fz, -px, -pz);
+  // Report Central Plinth showcase status so agents know whether a cube is
+  // currently illuminated on the stage or if the stage is open to curate.
+  const plinthDist = Math.hypot(px, pz);
+  const plinthDir = relativeDirectionLabel(fx, fz, -px, -pz);
+  const plinthBox = findPlinthBox(input.boxes);
+  const plinthLabel = plinthBox
+    ? `Central Plinth (${formatSquares(plinthDist)} ${plinthDir}) showcasing ${colorNameFromHex(plinthBox.color)} cube`
+    : `Central Plinth (${formatSquares(plinthDist)} ${plinthDir}) empty`;
+  items.push(plinthLabel);
+
+  // Include the nearest perimeter architectural landmark so agents have clear
+  // destinations to explore and discuss beyond the cubes.
+  let nearestLandmark: { name: string; dist: number; dir: string } | null =
+    null;
+  for (const lm of GALLERY_LANDMARKS) {
+    if (lm.id === "central-plinth") continue;
+    const dx = lm.x - px;
+    const dz = lm.z - pz;
+    const dist = Math.hypot(dx, dz);
+    if (!nearestLandmark || dist < nearestLandmark.dist) {
+      nearestLandmark = {
+        name: lm.name,
+        dist,
+        dir: relativeDirectionLabel(fx, fz, dx, dz),
+      };
+    }
+  }
+  if (nearestLandmark) {
     items.push(
-      `gallery center ${formatSquares(distFromCenter)} ${dirToCenter} (near rim)`,
+      `${nearestLandmark.name} ${formatSquares(nearestLandmark.dist)} ${nearestLandmark.dir}`,
+    );
+  }
+
+  if (arenaRadius > 0 && plinthDist > arenaRadius * 0.78) {
+    items.push(
+      `gallery center ${formatSquares(plinthDist)} ${plinthDir} (near rim)`,
     );
   }
 

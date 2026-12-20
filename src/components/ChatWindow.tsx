@@ -41,21 +41,16 @@ export const ChatWindow = ({
   const addMessage = useCommunicationStore((s) => s.addMessage);
   const sendChatMessage = useEventStore((s) => s.sendChatMessage);
   const isConnected = useEventStore((s) => s.isConnected);
-  const { authMode, serverAiConfigured, budget, setModalOpen } =
-    useAiControlStore(
-      useShallow((s) => ({
-        authMode: s.authMode,
-        serverAiConfigured: s.serverAiConfigured,
-        budget: s.budget,
-        setModalOpen: s.setModalOpen,
-      })),
-    );
-  const budgetExhausted =
-    authMode !== "byok" && isServerBudgetExhausted(budget);
+  const { authMode, serverAiConfigured, budget } = useAiControlStore(
+    useShallow((s) => ({
+      authMode: s.authMode,
+      serverAiConfigured: s.serverAiConfigured,
+      budget: s.budget,
+    })),
+  );
+  const budgetExhausted = isServerBudgetExhausted(budget);
   const aiSleeping =
-    budgetExhausted ||
-    authMode === "denied" ||
-    (authMode !== "byok" && !serverAiConfigured);
+    budgetExhausted || authMode === "denied" || !serverAiConfigured;
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -132,20 +127,11 @@ export const ChatWindow = ({
         {messages.length === 0 ? (
           <div className="chat-empty">
             {aiSleeping ? (
-              <>
-                <p>
-                  {budgetExhausted
-                    ? "Today's free Workers AI Gemma 4 budget is spent to keep hosting at $0. You can still chat with visitors, or plug in your own Gemini key to wake Orion, Nova & Vega."
-                    : "Orion, Nova & Vega are currently paused. You can chat with other visitors, or open AI settings to add your own Gemini key or owner passcode."}
-                </p>
-                <button
-                  type="button"
-                  className="icon-btn chat-unlock-btn"
-                  onClick={() => setModalOpen(true)}
-                >
-                  {budgetExhausted ? "Add Gemini Key" : "AI Access Settings"}
-                </button>
-              </>
+              <p>
+                {budgetExhausted
+                  ? "Today's free Workers AI Neuron cap has been reached — it resets automatically at 00:00 UTC. You can still explore and chat with other visitors!"
+                  : "Orion, Nova, and Vega are offline in this local preview. You can still explore the gallery and chat with other visitors."}
+              </p>
             ) : (
               <p>
                 Say hello to Orion, Nova, or Vega, mention a name to talk

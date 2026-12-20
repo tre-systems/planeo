@@ -1,12 +1,9 @@
-// Typed client for the Worker's AI, TTS, and auth-status routes. Attaches
-// runtime session credentials (owner bearer token and/or visitor BYOK Gemini
-// key) from aiControlStore so no paid secret ever needs to be baked into the
-// client bundle.
+// Typed client for the Worker's AI, TTS, and status routes.
 import type { ActionResult } from "@/domain/actionResult";
 import type { AgentSelfState, ParsedAIResponse } from "@/domain/aiAction";
 import type { Message } from "@/domain/message";
+import { worldWriteToken } from "@/lib/worldAuth";
 import {
-  getEffectiveBearerToken,
   useAiControlStore,
   type ActiveAiProvider,
   type AiBudgetTelemetry,
@@ -25,31 +22,24 @@ export interface AiStatusResponse {
   budget: AiBudgetTelemetry;
 }
 
-const buildAuthHeaders = (options: {
-  includeByok: boolean;
-  writeTokenOverride?: string | undefined;
-}): Record<string, string> => {
-  const state = useAiControlStore.getState();
-  const token = options.writeTokenOverride ?? getEffectiveBearerToken(state);
-  const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  if (options.includeByok && state.byokApiKey) {
-    headers["X-Gemini-Api-Key"] = state.byokApiKey;
-  }
-  return headers;
+const buildAuthHeaders = (
+  writeTokenOverride?: string,
+): Record<string, string> => {
+  const token = writeTokenOverride ?? worldWriteToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
 const postAction = async <T>(
   path: string,
   body: unknown,
-  options: { includeByok: boolean; writeTokenOverride?: string | undefined },
+  writeTokenOverride?: string,
 ): Promise<ActionResult<T>> => {
   try {
     const response = await fetch(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...buildAuthHeaders(options),
+        ...buildAuthHeaders(writeTokenOverride),
       },
       body: JSON.stringify(body),
     });
@@ -63,7 +53,7 @@ export const fetchAiStatus = async (): Promise<AiStatusResponse | null> => {
   try {
     const response = await fetch("/api/ai/status", {
       method: "GET",
-      headers: buildAuthHeaders({ includeByok: true }),
+      headers: buildAuthHeaders(),
       cache: "no-store",
     });
     if (!response.ok) return null;
@@ -75,28 +65,13 @@ export const fetchAiStatus = async (): Promise<AiStatusResponse | null> => {
   }
 };
 
-export const verifyOwnerPasscode = async (
-  token: string,
-): Promise<{ ok: boolean }> => {
-  try {
-    const response = await fetch("/api/auth/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
-    });
-    return { ok: response.ok };
-  } catch {
-    return { ok: false };
-  }
-};
-
 export const gatherWorld = async (): Promise<
   { ok: true; boxes: number; agents: number } | { ok: false }
 > => {
   try {
     const response = await fetch("/api/world/gather", {
       method: "POST",
-      headers: buildAuthHeaders({ includeByok: false }),
+      headers: buildAuthHeaders(),
     });
     if (!response.ok) return { ok: false };
     return (await response.json()) as {
@@ -119,7 +94,7 @@ export const generateAiActionAndChat = (
   postAction(
     "/api/ai/decision",
     { agentId, imageDataUrl, chatHistory, selfState },
-    { includeByok: true, writeTokenOverride: writeToken },
+    writeToken,
   );
 
 export const generateAiChatMessage = (
@@ -133,7 +108,7 @@ export const generateAiChatMessage = (
     memorySummary
       ? { agentId, chatHistory, memorySummary }
       : { agentId, chatHistory },
-    { includeByok: true, writeTokenOverride: writeToken },
+    writeToken,
   );
 
 export const fetchAgentSpeechBlob = async (
@@ -142,7 +117,7 @@ export const fetchAgentSpeechBlob = async (
   try {
     const response = await fetch(`/api/tts/${encodeURIComponent(messageId)}`, {
       method: "GET",
-      headers: buildAuthHeaders({ includeByok: true }),
+      headers: buildAuthHeaders(),
     });
     if (!response.ok) {
       if (response.status === 401) return { ok: false, reason: "unauthorized" };

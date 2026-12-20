@@ -81,7 +81,7 @@ describe("agentDecisionTooSoon", () => {
     expect(readBudgetLimits()).toMatchObject({
       aiHourlyLimit: 200,
       aiDailyLimit: 400,
-      aiNeuronsDailyLimit: 7500,
+      aiNeuronsDailyLimit: 8500,
       ttsHourlyLimit: 100,
       ttsDailyLimit: 200,
     });

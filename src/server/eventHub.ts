@@ -32,6 +32,7 @@ import {
 import {
   EYE_MAX_AGE_MS,
   EYE_PURGE_INTERVAL_MS,
+  TTS_AI_NEURON_RESERVE,
 } from "../domain/realtimeConstants";
 import { EYE_Y_POSITION } from "../domain/sceneConstants";
 import { log } from "../lib/log";
@@ -46,6 +47,7 @@ import {
   mergeBox,
   mergeEye,
   pickHost,
+  startOfUtcDay,
   type HostCandidate,
 } from "./eventHubLogic";
 import { tokensEqual } from "./tokenCompare";
@@ -59,7 +61,6 @@ import {
 } from "./tts";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
-const ONE_DAY_MS = 24 * ONE_HOUR_MS;
 const MAX_WS_MESSAGE_BYTES = 16_384;
 
 // Stored directly on each hibernatable WebSocket via serializeAttachment so
@@ -242,7 +243,8 @@ export class EventHub extends DurableObject<Env> {
   consumeBudgetV2(options: BudgetConsumeOptions): BudgetConsumeResult {
     const now = Date.now();
     const hourCutoff = now - ONE_HOUR_MS;
-    const dayCutoff = now - ONE_DAY_MS;
+    const dayCutoff = startOfUtcDay(now);
+    const pruneCutoff = Math.min(hourCutoff, dayCutoff);
     const {
       kind,
       hourlyLimit,
@@ -253,7 +255,10 @@ export class EventHub extends DurableObject<Env> {
       cooldownMs = 0,
     } = options;
 
-    this.ctx.storage.sql.exec("DELETE FROM usage_log WHERE ts < ?", dayCutoff);
+    this.ctx.storage.sql.exec(
+      "DELETE FROM usage_log WHERE ts < ?",
+      pruneCutoff,
+    );
 
     const hourlyUsed =
       this.ctx.storage.sql
@@ -358,9 +363,13 @@ export class EventHub extends DurableObject<Env> {
   getBudgetStatus(): BudgetStatusSnapshot {
     const now = Date.now();
     const hourCutoff = now - ONE_HOUR_MS;
-    const dayCutoff = now - ONE_DAY_MS;
+    const dayCutoff = startOfUtcDay(now);
+    const pruneCutoff = Math.min(hourCutoff, dayCutoff);
 
-    this.ctx.storage.sql.exec("DELETE FROM usage_log WHERE ts < ?", dayCutoff);
+    this.ctx.storage.sql.exec(
+      "DELETE FROM usage_log WHERE ts < ?",
+      pruneCutoff,
+    );
 
     const count = (kind: "ai" | "tts", since: number): number =>
       this.ctx.storage.sql
@@ -491,11 +500,17 @@ export class EventHub extends DurableObject<Env> {
 
     const speaker = getAuraSpeakerForAgent(msg.userId);
     const limits = readBudgetLimits(this.env);
+    // Reserve TTS_AI_NEURON_RESERVE Neurons for Gemma 4 brains/captions so
+    // Aura-1 speech never starves agent reasoning before 00:00 UTC reset.
+    const ttsNeuronCeiling = Math.max(
+      0,
+      limits.aiNeuronsDailyLimit - TTS_AI_NEURON_RESERVE,
+    );
     const budget = this.consumeBudgetV2({
       kind: "tts",
       hourlyLimit: limits.ttsHourlyLimit,
       dailyLimit: limits.ttsDailyLimit,
-      neuronDailyLimit: limits.aiNeuronsDailyLimit,
+      neuronDailyLimit: ttsNeuronCeiling,
       estimatedNeurons: estimateAuraNeurons(text),
     });
     if (!budget.allowed) {

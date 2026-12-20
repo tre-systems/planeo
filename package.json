@@ -48,7 +48,6 @@
     "test:e2e:watch": "playwright test --ui"
   },
   "dependencies": {
-    "@google/genai": "^1.0.1",
     "@react-three/drei": "^10.0.8",
     "@react-three/fiber": "^9.1.2",
     "@react-three/postprocessing": "^3.0.4",

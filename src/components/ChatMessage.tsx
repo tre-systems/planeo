@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isAIAgentId, senderDisplayName } from "@/domain/aiAgent";
 import type { Message } from "@/domain/message";
-import { fetchAgentSpeechBlob } from "@/lib/aiClient";
+import { fetchAgentSpeechBlob, fetchAiStatus } from "@/lib/aiClient";
 import { audioQueue } from "@/lib/audioQueue";
 import { log } from "@/lib/log";
 import { canUseServerTts, useAiControlStore } from "@/stores/aiControlStore";
@@ -226,6 +226,9 @@ export const ChatMessage = ({
             messageId: message.id,
             reason: result.reason,
           });
+          if (result.reason === "rate-limited") {
+            void fetchAiStatus();
+          }
           if (isManual) {
             if (!playBrowserFallback()) setSpeechStatus("error");
           } else {

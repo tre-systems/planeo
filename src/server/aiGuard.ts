@@ -6,6 +6,7 @@
 //   Neurons/day allowance), and global per-agent cooldowns across isolates.
 // - `aiCallBlocked` stays exported for pure single-process / unit-test checks.
 import { parseConfigInt } from "../domain/config";
+import { DEFAULT_AI_NEURONS_DAILY_LIMIT } from "../domain/realtimeConstants";
 
 import { tokensEqual } from "./tokenCompare";
 
@@ -14,7 +15,7 @@ import type { ActionFailureReason } from "../domain/actionResult";
 
 export const DEFAULT_AI_HOURLY_LIMIT = 200;
 export const DEFAULT_AI_DAILY_LIMIT = 400;
-export const DEFAULT_AI_NEURONS_DAILY_LIMIT = 7500;
+export { DEFAULT_AI_NEURONS_DAILY_LIMIT };
 export const DEFAULT_TTS_HOURLY_LIMIT = 100;
 export const DEFAULT_TTS_DAILY_LIMIT = 200;
 

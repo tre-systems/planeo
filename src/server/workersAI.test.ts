@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { resolveAiProvider } from "./ai";
 import {
@@ -8,17 +8,6 @@ import {
   isWorkersAiAvailable,
   parseAndNormalizeDecisionJson,
 } from "./workersAI";
-
-const envRecord = process.env as Record<string, string | undefined>;
-const originalGeminiKey = envRecord["GOOGLE_AI_API_KEY"];
-const originalAiProvider = envRecord["AI_PROVIDER"];
-
-afterEach(() => {
-  if (originalGeminiKey === undefined) delete envRecord["GOOGLE_AI_API_KEY"];
-  else envRecord["GOOGLE_AI_API_KEY"] = originalGeminiKey;
-  if (originalAiProvider === undefined) delete envRecord["AI_PROVIDER"];
-  else envRecord["AI_PROVIDER"] = originalAiProvider;
-});
 
 describe("workersAI helpers", () => {
   it("prefers exact usage.neurons, then computes from token counts, then falls back", () => {
@@ -55,17 +44,19 @@ describe("workersAI helpers", () => {
     ).toBeUndefined();
   });
 
-  it("parses and normalizes Gemma 4 JSON quirks while preserving strict validation", () => {
+  it("parses and normalizes Gemma 4 JSON quirks including currentGoal", () => {
     const fenced =
-      '```json\n{"chatMessage": "null", "memoryNote": "Saw Starry Night on cube", "action": {"type": "turn", "direction": "right", "degrees": 90}}\n```';
+      '```json\n{"chatMessage": "null", "memoryNote": "Saw Starry Night on cube", "currentGoal": "Inspect the North Obelisk", "action": {"type": "turn", "direction": "right", "degrees": 90}}\n```';
     expect(parseAndNormalizeDecisionJson(fenced)).toEqual({
       memoryNote: "Saw Starry Night on cube",
+      currentGoal: "Inspect the North Obelisk",
       action: { type: "turn", direction: "right", degrees: 45 },
     });
 
     const moveOutOfRange = JSON.stringify({
       chatMessage: "Moving closer to the painting.",
       memoryNote: "null",
+      currentGoal: "",
       action: { type: "move", direction: "forward", distance: 12 },
     });
     expect(parseAndNormalizeDecisionJson(moveOutOfRange)).toEqual({
@@ -76,11 +67,13 @@ describe("workersAI helpers", () => {
     const amountAction = JSON.stringify({
       chatMessage: "Turning toward the bright blue cube.",
       memoryNote: "Blue cube near the grid edge.",
+      currentGoal: "Push blue cube to Central Plinth",
       action: { type: "turn", direction: "right", amount: 30 },
     });
     expect(parseAndNormalizeDecisionJson(amountAction)).toEqual({
       chatMessage: "Turning toward the bright blue cube.",
       memoryNote: "Blue cube near the grid edge.",
+      currentGoal: "Push blue cube to Central Plinth",
       action: { type: "turn", direction: "right", degrees: 30 },
     });
 
@@ -102,45 +95,26 @@ describe("workersAI helpers", () => {
   });
 });
 
-describe("resolveAiProvider isolation", () => {
-  it("isolates public free-tier strictly to Workers AI even when GOOGLE_AI_API_KEY is set", () => {
-    process.env["GOOGLE_AI_API_KEY"] = "AIza-paid-owner-key";
+describe("resolveAiProvider", () => {
+  it("routes all authorized modes strictly to Workers AI when bound", () => {
     const fakeAi = { run: async () => ({}) } as unknown as Ai;
 
     expect(resolveAiProvider({ AI: fakeAi }, { mode: "free-tier" })).toBe(
       "workers-ai",
     );
-    // Crucial: if Workers AI is disabled/unbound, free-tier MUST NOT fall back
-    // to paid GOOGLE_AI_API_KEY.
+    expect(resolveAiProvider({ AI: fakeAi }, { mode: "owner" })).toBe(
+      "workers-ai",
+    );
+    expect(resolveAiProvider({ AI: fakeAi }, { mode: "open" })).toBe(
+      "workers-ai",
+    );
+    expect(resolveAiProvider({ AI: fakeAi }, { mode: "denied" })).toBeNull();
     expect(
       resolveAiProvider(
         { AI: fakeAi, AI_WORKERS_AI_DISABLED: "true" },
         { mode: "free-tier" },
       ),
     ).toBeNull();
-    expect(resolveAiProvider({}, { mode: "free-tier" })).toBeNull();
-  });
-
-  it("routes BYOK to Gemini and lets owners pick Workers AI or Gemini", () => {
-    process.env["GOOGLE_AI_API_KEY"] = "AIza-paid-owner-key";
-    const fakeAi = { run: async () => ({}) } as unknown as Ai;
-
-    expect(
-      resolveAiProvider(
-        { AI: fakeAi },
-        { mode: "byok", byokApiKey: "visitor" },
-      ),
-    ).toBe("gemini");
-    expect(resolveAiProvider({ AI: fakeAi }, { mode: "owner" })).toBe(
-      "workers-ai",
-    );
-    expect(
-      resolveAiProvider(
-        { AI: fakeAi, AI_PROVIDER: "gemini" },
-        { mode: "owner" },
-      ),
-    ).toBe("gemini");
-    expect(resolveAiProvider({}, { mode: "owner" })).toBe("gemini");
-    expect(resolveAiProvider({ AI: fakeAi }, { mode: "denied" })).toBeNull();
+    expect(resolveAiProvider({}, { mode: "owner" })).toBeNull();
   });
 });

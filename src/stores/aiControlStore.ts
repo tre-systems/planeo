@@ -1,15 +1,16 @@
-// Runtime AI access, BYOK key, budget telemetry, and idle-pause state.
-// Credentials live in sessionStorage only (never baked into client bundles and
-// never persisted across browser sessions).
+// Runtime AI status, free-tier budget telemetry, and idle-pause state.
 import { create } from "zustand";
 
+import {
+  MIN_AI_RESERVATION_NEURONS,
+  MIN_TTS_RESERVATION_NEURONS,
+  TTS_AI_NEURON_RESERVE,
+} from "@/domain/realtimeConstants";
 import { exposeStoreForDebug } from "@/lib/exposeStore";
-import { worldWriteToken } from "@/lib/worldAuth";
 
-export type ClientAiAuthMode =
-  "owner" | "byok" | "free-tier" | "open" | "denied";
+export type ClientAiAuthMode = "owner" | "free-tier" | "open" | "denied";
 
-export type ActiveAiProvider = "workers-ai" | "gemini" | "byok-gemini" | "none";
+export type ActiveAiProvider = "workers-ai" | "none";
 
 export interface AiBudgetTelemetry {
   aiHourly: number;
@@ -28,28 +29,6 @@ export interface AiBudgetTelemetry {
 // abandoned tab never drains the shared free-tier daily Neuron budget.
 export const IDLE_PAUSE_MS = 3 * 60 * 1000;
 
-const OWNER_TOKEN_KEY = "planeo.ownerToken";
-const BYOK_KEY_STORAGE = "planeo.byokApiKey";
-
-const readSession = (key: string): string => {
-  try {
-    if (typeof sessionStorage === "undefined") return "";
-    return sessionStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-};
-
-const writeSession = (key: string, value: string): void => {
-  try {
-    if (typeof sessionStorage === "undefined") return;
-    if (value) sessionStorage.setItem(key, value);
-    else sessionStorage.removeItem(key);
-  } catch {
-    // Ignore restricted storage environments.
-  }
-};
-
 export interface AiControlState {
   authMode: ClientAiAuthMode;
   requiresAuth: boolean;
@@ -61,22 +40,15 @@ export interface AiControlState {
   ttsModel: string;
   statusLoaded: boolean;
   budget: AiBudgetTelemetry | null;
-  ownerToken: string;
-  byokApiKey: string;
   isPaused: boolean;
   isIdlePaused: boolean;
   lastActivityAt: number;
-  isModalOpen: boolean;
 }
 
 interface AiControlActions {
   recordActivity: (now?: number) => void;
   checkIdle: (now?: number) => void;
   togglePaused: () => void;
-  setModalOpen: (open: boolean) => void;
-  setOwnerToken: (token: string) => void;
-  setByokApiKey: (apiKey: string) => void;
-  clearCredentials: () => void;
   applyStatus: (status: {
     authMode: ClientAiAuthMode;
     requiresAuth: boolean;
@@ -90,6 +62,9 @@ interface AiControlActions {
   }) => void;
 }
 
+// Match the EventHub DO's exact upfront reservation thresholds so the HUD
+// reports a daily cap as soon as remaining Neurons can no longer fit a turn
+// (e.g., 8,482 / 8,500) instead of falsely displaying "AI Live".
 export const isServerBudgetExhausted = (
   budget: AiBudgetTelemetry | null,
 ): boolean => {
@@ -98,7 +73,8 @@ export const isServerBudgetExhausted = (
   if ((budget.aiDaily ?? 0) >= (budget.aiDailyLimit ?? 0)) return true;
   if (
     (budget.aiNeuronsDailyLimit ?? 0) > 0 &&
-    (budget.aiNeuronsDaily ?? 0) >= (budget.aiNeuronsDailyLimit ?? 0)
+    (budget.aiNeuronsDaily ?? 0) + MIN_AI_RESERVATION_NEURONS >
+      (budget.aiNeuronsDailyLimit ?? 0)
   ) {
     return true;
   }
@@ -112,7 +88,6 @@ export const isAiLoopAllowed = (
   >,
 ): boolean => {
   if (state.isPaused || state.isIdlePaused) return false;
-  if (state.authMode === "byok") return true;
   if (
     state.authMode === "owner" ||
     state.authMode === "open" ||
@@ -139,18 +114,21 @@ export const isTtsBudgetExhausted = (
   ) {
     return true;
   }
-  if (
-    (budget.aiNeuronsDailyLimit ?? 0) > 0 &&
-    (budget.aiNeuronsDaily ?? 0) >= (budget.aiNeuronsDailyLimit ?? 0)
-  ) {
-    return true;
+  const neuronLimit = budget.aiNeuronsDailyLimit ?? 0;
+  if (neuronLimit > 0) {
+    const ttsCeiling = Math.max(0, neuronLimit - TTS_AI_NEURON_RESERVE);
+    if (
+      (budget.aiNeuronsDaily ?? 0) + MIN_TTS_RESERVATION_NEURONS >
+      ttsCeiling
+    ) {
+      return true;
+    }
   }
   return false;
 };
 
-// Shared Workers AI Deepgram Aura-1 speech is available by default to all
-// authorized sessions (including public free-tier and BYOK) when configured
-// and within the shared Durable Object Neuron & TTS caps.
+// Shared Workers AI Deepgram Aura-1 speech is enabled by default whenever the
+// server TTS binding is configured and within the shared DO voice ceiling.
 export const canUseServerTts = (
   state: Pick<AiControlState, "authMode" | "serverTtsConfigured"> & {
     budget?: AiBudgetTelemetry | null;
@@ -159,10 +137,6 @@ export const canUseServerTts = (
   state.serverTtsConfigured &&
   state.authMode !== "denied" &&
   !isTtsBudgetExhausted(state.budget ?? null);
-
-export const getEffectiveBearerToken = (
-  state: Pick<AiControlState, "ownerToken">,
-): string | undefined => state.ownerToken || worldWriteToken();
 
 export const useAiControlStore = create<AiControlState & AiControlActions>()(
   (set, get) => ({
@@ -176,12 +150,9 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
     ttsModel: "",
     statusLoaded: false,
     budget: null,
-    ownerToken: readSession(OWNER_TOKEN_KEY),
-    byokApiKey: readSession(BYOK_KEY_STORAGE),
     isPaused: false,
     isIdlePaused: false,
     lastActivityAt: Date.now(),
-    isModalOpen: false,
 
     recordActivity: (now = Date.now()) => {
       const state = get();
@@ -203,35 +174,6 @@ export const useAiControlStore = create<AiControlState & AiControlActions>()(
         isIdlePaused: false,
         lastActivityAt: Date.now(),
       })),
-
-    setModalOpen: (open) => set({ isModalOpen: open }),
-
-    setOwnerToken: (token) => {
-      const trimmed = token.trim();
-      writeSession(OWNER_TOKEN_KEY, trimmed);
-      set({
-        ownerToken: trimmed,
-        isIdlePaused: false,
-        lastActivityAt: Date.now(),
-      });
-    },
-
-    setByokApiKey: (apiKey) => {
-      const trimmed = apiKey.trim();
-      writeSession(BYOK_KEY_STORAGE, trimmed);
-      set({
-        byokApiKey: trimmed,
-        authMode: trimmed ? "byok" : get().authMode,
-        isIdlePaused: false,
-        lastActivityAt: Date.now(),
-      });
-    },
-
-    clearCredentials: () => {
-      writeSession(OWNER_TOKEN_KEY, "");
-      writeSession(BYOK_KEY_STORAGE, "");
-      set({ ownerToken: "", byokApiKey: "", authMode: "denied" });
-    },
 
     applyStatus: (status) =>
       set({

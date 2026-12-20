@@ -8,6 +8,7 @@ import { DoubleSide, Vector3 } from "three";
 import { AIAgentViews } from "@/components/AIAgentViews";
 import { ServerDrivenBoxes } from "@/components/Box";
 import { Eyes } from "@/components/Eyes";
+import { GalleryEnvironment } from "@/components/GalleryEnvironment";
 import { LocalPlayerEye } from "@/components/LocalPlayerEye";
 import { StartOverlay } from "@/components/StartOverlay";
 import { TouchControls } from "@/components/TouchControls";
@@ -23,6 +24,8 @@ import { SimulationTick } from "@/hooks/useSimulationTick";
 import { getPlayerSpawnPosition } from "@/lib/eyeAppearance";
 import { useAiControlStore } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
+import { useEyesStore } from "@/stores/eyesStore";
+import { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
 
 // Keyboard + touch movement state, keyed lowercase so WASD works regardless of
 // Shift/CapsLock.
@@ -58,6 +61,13 @@ const WORLD_UP = new Vector3(0, 1, 0);
 const DRAG_YAW_SENSITIVITY = 0.0045;
 const DRAG_YAW_STEP_CLAMP = 0.35;
 const DRAG_YAW_SMOOTHING = 0.45;
+const POV_GLIDE_OFFSET = 22;
+
+const shortestAngleDiff = (from: number, to: number): number => {
+  let diff = (to - from + Math.PI) % (Math.PI * 2);
+  if (diff < 0) diff += Math.PI * 2;
+  return diff - Math.PI;
+};
 
 const CanvasContent = ({
   myId,
@@ -77,6 +87,9 @@ const CanvasContent = ({
   const targetRotation = useRef(0);
   const currentRotationSpeed = useRef(0);
   const pendingDragYaw = useRef(0);
+  const glideTargetRef = useRef<{ x: number; z: number; yaw: number } | null>(
+    null,
+  );
 
   const moveSpeed = 12.0;
   const rotationSpeedFactor = 0.5;
@@ -108,6 +121,7 @@ const CanvasContent = ({
       lastX = event.clientX;
       dom.setPointerCapture?.(event.pointerId);
       dom.style.cursor = "grabbing";
+      glideTargetRef.current = null;
       useAiControlStore.getState().recordActivity();
     };
 
@@ -146,6 +160,50 @@ const CanvasContent = ({
       dom.style.touchAction = prevTouchAction;
     };
   }, [gl]);
+
+  // Smooth click-to-glide camera navigation when a visitor clicks an agent POV card.
+  useEffect(() => {
+    const onGlide = (event: Event) => {
+      const agentId = (event as CustomEvent<{ agentId?: string }>).detail
+        ?.agentId;
+      if (!agentId) return;
+      const managed = useEyesStore.getState().managedEyes[agentId];
+      const raw = useRawEyeEventStore.getState().eyes[agentId];
+      const px = managed ? managed.position.x : raw?.p?.[0];
+      const pz = managed ? managed.position.z : raw?.p?.[2];
+      const lx = managed ? managed.lookAt.x : raw?.l?.[0];
+      const lz = managed ? managed.lookAt.z : raw?.l?.[2];
+      if (px === undefined || pz === undefined) return;
+
+      let fx = (lx ?? 0) - px;
+      let fz = (lz ?? -10) - pz;
+      const len = Math.hypot(fx, fz);
+      if (len > 1e-4) {
+        fx /= len;
+        fz /= len;
+      } else {
+        fx = 0;
+        fz = -1;
+      }
+
+      let destX = px - fx * POV_GLIDE_OFFSET;
+      let destZ = pz - fz * POV_GLIDE_OFFSET;
+      const radial = Math.hypot(destX, destZ);
+      if (radial > PLAYER_ARENA_RADIUS) {
+        const scale = PLAYER_ARENA_RADIUS / radial;
+        destX *= scale;
+        destZ *= scale;
+      }
+      // Three.js camera looks down -Z by default; YXZ yaw facing (fx, 0, fz) is atan2(-fx, -fz).
+      const targetYaw = Math.atan2(-fx, -fz);
+      glideTargetRef.current = { x: destX, z: destZ, yaw: targetYaw };
+      currentVelocity.current.set(0, 0, 0);
+      currentRotationSpeed.current = 0;
+      pendingDragYaw.current = 0;
+    };
+    window.addEventListener("planeo:glide", onGlide);
+    return () => window.removeEventListener("planeo:glide", onGlide);
+  }, []);
 
   useFrame((_, delta) => {
     const direction = scratchDirection;
@@ -189,6 +247,7 @@ const CanvasContent = ({
     }
 
     if (didInput) {
+      glideTargetRef.current = null;
       useAiControlStore.getState().recordActivity();
     }
 
@@ -242,6 +301,27 @@ const CanvasContent = ({
       pendingDragYaw.current = 0;
     }
 
+    if (glideTargetRef.current) {
+      const target = glideTargetRef.current;
+      const alpha = 1 - Math.exp(-clampedDelta * 6.5);
+      camera.position.x += (target.x - camera.position.x) * alpha;
+      camera.position.z += (target.z - camera.position.z) * alpha;
+      const angleDelta = shortestAngleDiff(camera.rotation.y, target.yaw);
+      camera.rotation.y += angleDelta * alpha;
+      camera.rotation.x = 0;
+      camera.rotation.z = 0;
+      if (
+        Math.hypot(target.x - camera.position.x, target.z - camera.position.z) <
+          0.35 &&
+        Math.abs(angleDelta) < 0.015
+      ) {
+        camera.position.x = target.x;
+        camera.position.z = target.z;
+        camera.rotation.y = target.yaw;
+        glideTargetRef.current = null;
+      }
+    }
+
     if (camera.position.y !== EYE_Y_POSITION) {
       camera.position.y = EYE_Y_POSITION;
     }
@@ -258,6 +338,7 @@ const CanvasContent = ({
       </EffectComposer>
       <group>
         <ambientLight intensity={0.08} />
+        <GalleryEnvironment />
         <Eyes />
         <directionalLight
           position={[100, 100, 100]}
@@ -371,7 +452,8 @@ const Scene = ({
           style={{ width: "100%", height: "100%" }}
           shadows
         >
-          <color attach="background" args={["#000"]} />
+          <color attach="background" args={["#020806"]} />
+          <fog attach="fog" args={["#020806", 150, 560]} />
           <Physics>
             <SimulationTick myId={myId} />
             <LocalPlayerEye myId={myId} displayName={myName} />

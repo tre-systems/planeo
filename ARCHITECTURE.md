@@ -53,22 +53,22 @@ redundantly driving — and fighting over — the same agents and boxes.
 
 ## Codebase map
 
-| Path                       | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `index.html`               | The SPA document: metadata + PWA manifest, loads `src/main.tsx`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `src/main.tsx`             | React entry: mounts `App` under `StrictMode`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `src/App.tsx`              | `HomePage`. Mints a per-client `myId` (`nanoid(6)`), mounts the scene + chat UI, starts the text-chat and eye-sync hooks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `src/components/Scene.tsx` | React Three Fiber host: opens the WebSocket connection, gates on the start overlay, owns the human camera (clamped to `PLAYER_ARENA_RADIUS`) and keyboard controls, renders the world.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `src/components/`          | All client components: the R3F scene pieces (`Eye`/`Eyes`, `LocalPlayerEye`, `Box`, `AIAgentViews`, `StartOverlay`, `TouchControls`, `WorldStatusBar`, `AiAccessModal`) and the DOM chat UI (`ChatWindow`, `ChatMessage`, `ChatInput`, `ChatToggleButton`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `src/hooks/`               | `useEventSource` (WebSocket lifecycle + `hostStatus` yield), `useEyePositionReporting` (position out, pure rules in `eyePositionReport.ts`), `useEyesDataSynchronizer`, `useAIAgentController` (agent vision + decisions + persisted memory sync; host only), `SimulationTick` (`useSimulationTick.ts`), `useAiChat` (multi-agent text replies, routing in `aiChatRouting.ts`).                                                                                                                                                                                                                                                                                                                                                 |
-| `src/server/eventHub.ts`   | The `EventHub` Durable Object: the single real-time authority (hibernatable WebSockets via `ctx.acceptWebSocket` + edge `ping`/`pong` auto-response, eyes, boxes, rolling agent memories, recent chat), SQLite persistence (`world_boxes`, `world_agents`, `agent_memory`, `chat_history`, `chat_audio`, `usage_log`), single-flight shared agent TTS (`getOrSynthesizeAgentAudio`), owner `gatherWorld()` RPC, global per-agent cooldowns, and combined AI/TTS call & Neuron budget RPCs (`consumeBudget` / `reconcileBudgetNeurons` / `getBudgetStatus`).                                                                                                                                                                     |
-| `src/server/`              | The rest of the Wrangler-only server code: `routes.ts` (HTTP handlers for `/api/ai/*`, `GET /api/tts/:messageId`, `/api/auth/verify`, `/api/world/gather`), `auth.ts` (owner/Cloudflare Access/BYOK/public free-tier resolution), `tokenCompare.ts` (constant-time comparison), `workersAI.ts` (Cloudflare Workers AI `@cf/google/gemma-4-26b-a4b-it` client + Neuron accounting + JSON normalization), `tts.ts` (Cloudflare Workers AI `@cf/deepgram/aura-1` single-shot MP3 synthesis + speaker mapping + Neuron estimation), `ai.ts` (provider router + vision/action/chat), `googleAI.ts` (Gemini 3.5 Flash-Lite BYOK/owner client), `aiGuard.ts` (DO SQLite budgets + cadence), `aiDecisionPrompt.ts`, `eventHubLogic.ts`. |
-| `worker.ts`                | The whole server: re-exports `EventHub`, routes `/api/events` (WebSocket upgrades + REST POST) to the DO, `GET /api/tts/:messageId`, `/api/ai/*`, and `/api/world/gather` to `src/server/routes.ts`, returns `405` on `POST /api/tts` and `404` on unknown `/api/*` paths, applies security headers, and serves the Vite-built SPA from `dist/` for everything else.                                                                                                                                                                                                                                                                                                                                                            |
-| `src/lib/`                 | Client-side and shared helpers: `aiClient.ts` (typed wrappers for AI/TTS/world routes), `audioQueue.ts` (sequential browser audio queue + Start-gesture unlock + 45 s stall guard), `boxArtwork.ts` (deterministic Met Museum painting & vertical face per box id), `eyeAppearance.ts` (iris/label tints, display-name sanitization/storage, arrival spawn spread), `eyeMaterial.ts` (shared eyeball shader), `worldAuth.ts` (write token), `log.ts`, `retry.ts`, `exposeStore.ts`, `utils.ts`.                                                                                                                                                                                                                                 |
-| `src/stores/`              | Zustand stores (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `src/domain/`              | Zod schemas and shared constants (the data contracts).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `wrangler.jsonc`           | Worker config: `main = worker.ts`, the `EVENT_HUB` Durable Object binding + migration, the Workers AI (`AI`) binding, the `dist/` assets binding with SPA fallback, non-secret `vars`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `vite.config.ts`           | The client build (SPA → `dist/`), Workers-compatible PWA service worker (`vite-plugin-pwa`, bypassing `/api/*`), and the dev server proxy for `/api` to a running `wrangler dev`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Path                       | Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `index.html`               | The SPA document: metadata + PWA manifest, loads `src/main.tsx`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `src/main.tsx`             | React entry: mounts `App` under `StrictMode`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `src/App.tsx`              | `HomePage`. Mints a per-client `myId` (`nanoid(6)`), mounts the scene + chat UI, starts the text-chat and eye-sync hooks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `src/components/Scene.tsx` | React Three Fiber host: opens the WebSocket connection, gates on the start overlay, owns the human camera (clamped to `PLAYER_ARENA_RADIUS`), pointer-drag look, click-to-glide POV navigation, and keyboard controls, renders the world and atmospheric fog.                                                                                                                                                                                                                                                                                                                                                                             |
+| `src/components/`          | All client components: the R3F scene pieces (`GalleryEnvironment`, `Eye`/`Eyes`, `LocalPlayerEye`, `Box`, `AIAgentViews`, `StartOverlay`, `TouchControls`, `WorldStatusBar`, `LiveCaptions`) and the DOM chat UI (`ChatWindow`, `ChatMessage`, `ChatInput`, `ChatToggleButton`).                                                                                                                                                                                                                                                                                                                                                          |
+| `src/hooks/`               | `useEventSource` (WebSocket lifecycle + `hostStatus` yield), `useEyePositionReporting` (position out, pure rules in `eyePositionReport.ts`), `useEyesDataSynchronizer`, `useAIAgentController` (agent vision + decisions + persisted memory/goals sync; host only), `SimulationTick` (`useSimulationTick.ts`), `useAiChat` (multi-agent text replies, routing in `aiChatRouting.ts`).                                                                                                                                                                                                                                                     |
+| `src/server/eventHub.ts`   | The `EventHub` Durable Object: the single real-time authority (hibernatable WebSockets via `ctx.acceptWebSocket` + edge `ping`/`pong` auto-response, eyes, boxes, rolling agent memories & goals, recent chat), SQLite persistence (`world_boxes`, `world_agents`, `agent_memory`, `chat_history`, `chat_audio`, `usage_log`), single-flight shared agent TTS (`getOrSynthesizeAgentAudio`), owner `gatherWorld()` RPC, global per-agent cooldowns, and UTC-daily combined AI/TTS call & Neuron budget RPCs (`consumeBudgetV2` / `reconcileBudgetNeurons` / `getBudgetStatus`).                                                           |
+| `src/server/`              | The rest of the Wrangler-only server code: `routes.ts` (HTTP handlers for `/api/ai/*`, `GET /api/tts/:messageId`, `/api/world/gather`), `auth.ts` (owner/Cloudflare Access/public free-tier resolution), `tokenCompare.ts` (constant-time comparison), `workersAI.ts` (Cloudflare Workers AI `@cf/google/gemma-4-26b-a4b-it` client + Neuron accounting + JSON normalization), `tts.ts` (Cloudflare Workers AI `@cf/deepgram/aura-1` single-shot MP3 synthesis + speaker mapping + Neuron estimation), `ai.ts` (vision/action/chat orchestration), `aiGuard.ts` (DO SQLite budgets + cadence), `aiDecisionPrompt.ts`, `eventHubLogic.ts`. |
+| `worker.ts`                | The whole server: re-exports `EventHub`, routes `/api/events` (WebSocket upgrades + REST POST) to the DO, `GET /api/tts/:messageId`, `/api/ai/*`, and `/api/world/gather` to `src/server/routes.ts`, returns `405` on `POST /api/tts` and `404` on unknown `/api/*` paths, applies security headers, and serves the Vite-built SPA from `dist/` for everything else.                                                                                                                                                                                                                                                                      |
+| `src/lib/`                 | Client-side and shared helpers: `aiClient.ts` (typed wrappers for AI/TTS/world routes), `audioQueue.ts` (sequential browser audio queue + Start-gesture unlock + 45 s stall guard), `boxArtwork.ts` (deterministic Met Museum painting & vertical face per box id), `eyeAppearance.ts` (iris/label tints, display-name sanitization/storage, arrival spawn spread), `eyeMaterial.ts` (shared eyeball shader), `worldAuth.ts` (write token), `log.ts`, `retry.ts`, `exposeStore.ts`, `utils.ts`.                                                                                                                                           |
+| `src/stores/`              | Zustand stores (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `src/domain/`              | Zod schemas and shared constants (the data contracts).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `wrangler.jsonc`           | Worker config: `main = worker.ts`, the `EVENT_HUB` Durable Object binding + migration, the Workers AI (`AI`) binding, the `dist/` assets binding with SPA fallback, non-secret `vars`.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `vite.config.ts`           | The client build (SPA → `dist/`), Workers-compatible PWA service worker (`vite-plugin-pwa`, bypassing `/api/*`), and the dev server proxy for `/api` to a running `wrangler dev`.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Patterns
 
@@ -97,10 +97,10 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   payload before POSTing, so a client bug surfaces at the source as a logged
   schema error instead of a server 400 (`useEyePositionReporting`,
   `useAIAgentController`, `eventStore` senders).
-- **The LLM's output is a schema.** The response is constrained-decoded against
-  a Gemini `responseSchema` (`aiDecisionPrompt.ts`), then still validated
-  against `AIResponseSchema` — zod owns the ranges `Schema` cannot express
-  (`src/server/ai.ts`).
+- **The LLM's output is a schema.** The response is constrained-decoded via
+  Workers AI OpenAI-compatible `response_format` `json_schema` (`workersAI.ts`),
+  then normalized and validated against `AIResponseSchema` — zod owns the ranges
+  and lengths JSON Schema cannot express (`src/server/ai.ts`).
 - **Refinements for cross-field rules.** Invariants like "at least one of `p`/`l`"
   live in a `.refine()`d schema, not handler code (`ValidatedEyeUpdatePayloadSchema`,
   `ValidatedBoxUpdatePayloadSchema`).
@@ -158,13 +158,13 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   handler (`routes.ts`) is an anonymous POST endpoint and must carry its own
   guards; nothing in `src/server/` may be imported from client code.
 - **Guarded billable surface.** Anything that can incur cost carries layered
-  guards: strict auth separation (`auth.ts` isolates public `"free-tier"` callers
-  exclusively to Workers AI and blocks them from paid Google APIs; owner
-  passcode, Cloudflare Access RS256 JWTs, and BYOK `X-Gemini-Api-Key` are
-  resolved in priority order), exact Durable Object SQLite hourly call, daily
-  call, and combined daily Neuron budgets (`EventHub.consumeBudgetV2` across
-  both Gemma 4 and Deepgram Aura-1 with pessimistic upfront Neuron reservation
-  reconciled against `usage.neurons`), global DO per-agent cooldowns, a 64 KB
+  guards: strict Workers AI routing (`auth.ts` resolves owner bearer token /
+  Cloudflare Access RS256 JWT / public `"free-tier"`), exact Durable Object
+  SQLite hourly call, UTC-daily call, and combined UTC-daily Neuron budgets
+  (`EventHub.consumeBudgetV2` across both Gemma 4 and Deepgram Aura-1 aligned to
+  Cloudflare's `00:00 UTC` daily reset, with pessimistic upfront Neuron
+  reservation reconciled against `usage.neurons` and a `1,200`-Neuron reserve
+  kept for Gemma 4 brains/captions), global DO per-agent cooldowns, a 64 KB
   image payload cap, single-attempt Workers AI calls (`enable_thinking: false`,
   bounded `max_tokens`, 240-char TTS cap), DO single-flight + SQLite BLOB +
   Cloudflare Edge Cache deduplication for shared agent speech
@@ -174,13 +174,10 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   (the `EVENT_HUB` and `AI` bindings) into the route handlers and on into
   `src/server/ai.ts`; the DO reads config and `env.AI` from its injected `env`
   param. No ambient context — bindings always arrive as arguments.
-- **Lazy singleton clients.** External clients are created once and cached (the
-  Gemini client when BYOK/owner Gemini is used).
-- **Retry paid external hops; single-shot free-tier inference.** Optional Gemini
-  calls go through `retry()` (capped exponential backoff + jitter,
-  `lib/retry.ts`). Cloudflare Workers AI calls (`workersAI.ts` and `tts.ts`) are
-  intentionally single-attempt so transient errors never double-spend daily
-  Neurons.
+- **Single-shot free-tier inference.** Cloudflare Workers AI calls
+  (`workersAI.ts` and `tts.ts`) are intentionally single-attempt so transient
+  errors never double-spend daily Neurons; the client's next tick retries
+  naturally.
 - **Degrade, don't die.** Optional capabilities fail to a quieter world, never a
   broken one: missing API keys leave a walkable world without agent thought or
   speech, `postChatMessageToEvents` is best-effort so a broken hub can't take
@@ -398,17 +395,11 @@ Agents default to **Orion** (`ai-agent-1`) and **Nova** (`ai-agent-2`), or
 whatever `AI_AGENTS_CONFIG` defines ([`src/domain/aiAgent.ts`](src/domain/aiAgent.ts)).
 Two backends can drive them ([`src/server/ai.ts`](src/server/ai.ts)):
 
-- **Default (public free tier & owner):** Cloudflare Workers AI
-  `@cf/google/gemma-4-26b-a4b-it` over the native `env.AI` binding
+- **Cloudflare Workers AI (`env.AI`):** `@cf/google/gemma-4-26b-a4b-it`
   ([`src/server/workersAI.ts`](src/server/workersAI.ts)) with
   `chat_template_kwargs: { enable_thinking: false }`, strict `json_schema`
-  output (`max_tokens: 220` vision / `120` chat), and no retry loop. Override
+  output (`max_tokens: 240` vision / `120` chat), and no retry loop. Override
   with `WORKERS_AI_MODEL`.
-- **Optional BYOK / owner Gemini:** `gemini-3.5-flash-lite` with
-  `ThinkingLevel.MINIMAL` via `@google/genai`
-  ([`src/server/googleAI.ts`](src/server/googleAI.ts)), used when a visitor
-  supplies `X-Gemini-Api-Key` or an owner sets `AI_PROVIDER=gemini` with
-  `GOOGLE_AI_API_KEY` (override with `GOOGLE_TEXT_MODEL` / `GOOGLE_VISION_MODEL`).
 
 ### Vision + movement loop
 
@@ -429,9 +420,11 @@ the unified tick drives two cadences:
   64 KB), the last 10 chat messages, and the agent's self state (position,
   heading, compact `nearbySummary` spatial radar built by
   `hooks/agentSpatialContext.ts` with relative bearings/distances to nearby
-  agents, human visitors, and colored art cubes, its last 5 actions, and a
-  compact rolling `memorySummary` <= 400 chars built by `domain/agentMemory.ts`
-  and synced to DO SQLite) to the Worker's `POST /api/ai/decision` route
+  agents, human visitors, colored art cubes, the Central Plinth showcase status,
+  and the nearest cardinal landmark from `domain/landmarks.ts`, its persistent
+  `currentGoal`, its last 5 actions, and a compact rolling `memorySummary` <=
+  400 chars built by `domain/agentMemory.ts` and synced to DO SQLite) to the
+  Worker's `POST /api/ai/decision` route
   (through [`src/lib/aiClient.ts`](src/lib/aiClient.ts)), then apply the
   returned action locally — `move` translates along the forward vector by
   `distance × 10` (clamped inside `ARENA_RADIUS = 120`, gently turning gaze
@@ -445,18 +438,17 @@ the unified tick drives two cadences:
 shared behavioral prefix plus per-agent persona (`buildAgentSystemInstruction`
 in `aiDecisionPrompt.ts`: **Orion** the analytical explorer, **Nova** the witty
 art critic, **Vega** the warm storyteller) goes in `systemInstruction`; the
-dynamic turn (name, pose, spatial radar, rolling long-term memory, recent
-actions, chat history, then the image) goes in the user content. Default
-Workers AI calls constrain decoding via OpenAI-compatible `response_format`
+dynamic turn (name, pose, active `currentGoal`, spatial radar, rolling
+long-term memory, recent actions, chat history, then the image) goes in the user
+content. Workers AI constrains decoding via OpenAI-compatible `response_format`
 `json_schema` (`enable_thinking: false`, `max_tokens: 240`, compact single
-`amount` action normalized into `AIResponseSchema`); optional BYOK/owner Gemini
-calls constrain decoding via Gemini `responseSchema` (`ThinkingLevel.MINIMAL`,
-`temperature 0.4`, `maxOutputTokens 320`). Both paths validate the parsed JSON
-against `AIResponseSchema` (`{ chatMessage?, memoryNote?, action }`), which
-enforces the ranges and lengths JSON Schema cannot express. Routine
-repositioning turns may emit `chatMessage: ""`, and server-side near-duplicate
-suppression (`isNearDuplicateLine` in `src/server/tts.ts`) skips broadcasting
-repetitive lines while still executing the movement action. Non-duplicate chat
+`amount` action normalized into `AIResponseSchema`) and validates the parsed JSON
+against `AIResponseSchema` (`{ chatMessage?, memoryNote?, currentGoal?, action }`),
+which enforces the ranges and lengths JSON Schema cannot express. Routine
+repositioning turns emit `chatMessage: ""` and spoken lines stay punchy (≤ 12
+words), while server-side near-duplicate suppression (`isNearDuplicateLine` in
+`src/server/tts.ts`) skips broadcasting repetitive lines while still executing
+the movement action. Non-duplicate chat
 messages are persisted and broadcast through `EventHub` via the `EVENT_HUB`
 binding before returning the action. Pacing scales cleanly with roster size
 (`max(12 s, agents.length × 6 s)` — `18 s` per agent with 3 agents, keeping a
@@ -498,10 +490,11 @@ behind `GET /api/tts/:messageId` ([`src/server/routes.ts`](src/server/routes.ts)
   cache.
 - **Shared free-tier Neuron budget:** Each Aura-1 synthesis atomically reserves
   Neurons (`ceil(chars * 1.45)`, ~6% above Cloudflare's 1,364 Neurons/1k chars
-  list rate) inside the same 24-hour DO SQLite `usage_log` ceiling as Gemma 4
-  (`7,500` combined Neurons/24h, plus `100`/hr and `200`/24h TTS clip caps),
-  keeping total Workers AI spend strictly inside the 10,000 free Neurons/day
-  allowance.
+  list rate) inside the same UTC-daily DO SQLite `usage_log` ceiling as Gemma 4
+  (`8,500` combined Neurons/UTC-day resetting at `00:00 UTC`, with `1,200`
+  Neurons reserved for Gemma 4 brains/captions so TTS caps at `7,300`, plus
+  `100`/hr and `200`/UTC-day TTS clip caps), keeping total Workers AI spend
+  strictly inside the 10,000 free Neurons/UTC-day allowance.
 - **3D spatialized playback, speaking halo & live captions:** Clicking
   `Click to Start` primes a shared `HTMLAudioElement` wired into a Web Audio
   HRTF `PannerNode` via [`audioQueue.ts`](src/lib/audioQueue.ts) (with plain
@@ -530,8 +523,8 @@ behind `GET /api/tts/:messageId` ([`src/server/routes.ts`](src/server/routes.ts)
 | `rawEyeEventStore`   | Raw per-id eye records (`p`, `l`, `t`) straight off WebSockets.                                                                                                                                                                                                                     |
 | `eyesStore`          | The rendered/animated eyes (Three `Vector3`/`ShaderMaterial`, opacity, scale, mutual proximity pairing via `eyePairing.ts`).                                                                                                                                                        |
 | `boxStore`           | Animated cube state (current/target position + orientation, pending handoff velocity snapshot, color), lerped each frame.                                                                                                                                                           |
-| `agentMemoryStore`   | Per-agent rolling memory (last 5 actions, evicted counters, explored XZ bounds, notes) shared between `useAIAgentController` and `useAiChat`.                                                                                                                                       |
-| `aiControlStore`     | Runtime AI auth mode (`owner`/`byok`/`free-tier`/`open`/`denied`), active provider/model, session-only passcode/BYOK key, Durable Object call & Neuron telemetry, manual pause, and 3-minute idle auto-pause.                                                                       |
+| `agentMemoryStore`   | Per-agent rolling memory (last 5 actions, evicted counters, explored XZ bounds, notes, persistent `currentGoal`) shared between `useAIAgentController` and `useAiChat`.                                                                                                             |
+| `aiControlStore`     | Runtime AI auth mode (`owner`/`free-tier`/`open`/`denied`), active provider/model, Durable Object call & UTC-daily Neuron telemetry (with reservation-aware AI & voice cap checks), manual pause, and 3-minute idle auto-pause.                                                     |
 | `aiVisionStore`      | The latest agent-view thumbnails for the HUD.                                                                                                                                                                                                                                       |
 
 ### Eye lifecycle
@@ -562,39 +555,35 @@ return — `turn` is clamped to 1–45°), `message`, `event` (the WebSocket uni
 
 ## Configuration
 
-Secrets (`GOOGLE_AI_API_KEY`, `AI_ACCESS_TOKEN`, `WORLD_WRITE_TOKEN`) are
-optional and set with `wrangler secret put <NAME>` (or `.dev.vars` locally,
-copied from [`.dev.vars.example`](.dev.vars.example)). The non-secret world
-config lives in [`wrangler.jsonc`](wrangler.jsonc) `vars`. The `VITE_*`
-variables are build-time: Vite inlines them into the client bundle from
-`.env`/`.env.local` (or the shell) at `vite build`.
+Secrets (`AI_ACCESS_TOKEN`, `WORLD_WRITE_TOKEN`) are optional and set with
+`wrangler secret put <NAME>` (or `.dev.vars` locally, copied from
+[`.dev.vars.example`](.dev.vars.example)). The non-secret world config lives in
+[`wrangler.jsonc`](wrangler.jsonc) `vars`. The `VITE_*` variables are
+build-time: Vite inlines them into the client bundle from `.env`/`.env.local`
+(or the shell) at `vite build`.
 
 | Variable                      | Required | Purpose                                                                                                                                                                                                 | Set via          | Default                         |
 | ----------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------- |
-| `GOOGLE_AI_API_KEY`           | no       | Optional Gemini API key (owner/open sessions only; never used by public free-tier callers).                                                                                                             | secret           | —                               |
 | `AI_AGENTS_CONFIG`            | no       | JSON array of `{ id, displayName }` agents. The DO broadcasts the parsed roster on `host` events so connected clients stay synchronized; set `VITE_AI_AGENTS_CONFIG` for matching pre-connect defaults. | `wrangler.jsonc` | Orion + Nova + Vega             |
 | `VITE_AI_AGENTS_CONFIG`       | no       | Optional build-time JSON matching `AI_AGENTS_CONFIG` before the WebSocket `host` event arrives.                                                                                                         | `.env` at build  | Orion + Nova + Vega             |
-| `TOTAL_AGENTS`                | no       | How many agents get eye positions.                                                                                                                                                                      | `wrangler.jsonc` | `0`                             |
+| `TOTAL_AGENTS`                | no       | How many agents get eye positions.                                                                                                                                                                      | `wrangler.jsonc` | `3`                             |
 | `NUMBER_OF_BOXES`             | no       | Physics cubes to spawn.                                                                                                                                                                                 | `wrangler.jsonc` | `5`                             |
 | `VITE_TTS_ENABLED`            | no       | Set to `"false"` to build a client that never requests agent speech.                                                                                                                                    | `.env` at build  | enabled                         |
 | `TTS_ENABLED`                 | no       | Server-side TTS kill switch: `"false"` disables `GET /api/tts/:messageId`.                                                                                                                              | secret/env       | enabled                         |
-| `WORKERS_AI_MODEL`            | no       | Cloudflare Workers AI model id for default vision/chat inference.                                                                                                                                       | secret/env       | `@cf/google/gemma-4-26b-a4b-it` |
+| `WORKERS_AI_MODEL`            | no       | Cloudflare Workers AI model id for vision/chat inference.                                                                                                                                               | secret/env       | `@cf/google/gemma-4-26b-a4b-it` |
 | `WORKERS_AI_TTS_MODEL`        | no       | Cloudflare Workers AI model id for shared agent speech synthesis.                                                                                                                                       | secret/env       | `@cf/deepgram/aura-1`           |
-| `AI_PROVIDER`                 | no       | Optional owner/open override (`"gemini"` selects `GOOGLE_AI_API_KEY` instead of Workers AI).                                                                                                            | secret/env       | `workers-ai`                    |
-| `GOOGLE_TEXT_MODEL`           | no       | Gemini model for BYOK / owner text chat.                                                                                                                                                                | secret/env       | `gemini-3.5-flash-lite`         |
-| `GOOGLE_VISION_MODEL`         | no       | Gemini model for BYOK / owner vision decisions.                                                                                                                                                         | secret/env       | `gemini-3.5-flash-lite`         |
-| `AI_PUBLIC_FREE_TIER`         | no       | Enables public free-tier Workers AI on `/api/ai/*` and `GET /api/tts/:messageId` (strictly isolated from paid Gemini).                                                                                  | `wrangler.jsonc` | `"true"`                        |
-| `AI_REQUIRE_AUTH`             | no       | Keeps server Gemini fail-closed (`"false"` allows open local use when no tokens are set).                                                                                                               | `wrangler.jsonc` | `"true"`                        |
-| `AI_ACCESS_TOKEN`             | no       | Runtime owner passcode unlocking owner server features (Gemini when configured).                                                                                                                        | secret           | —                               |
+| `AI_PUBLIC_FREE_TIER`         | no       | Enables public free-tier Workers AI on `/api/ai/*` and `GET /api/tts/:messageId`.                                                                                                                       | `wrangler.jsonc` | `"true"`                        |
+| `AI_REQUIRE_AUTH`             | no       | Fail-closed default (`"false"` allows open local use when no tokens are set).                                                                                                                           | `wrangler.jsonc` | `"true"`                        |
+| `AI_ACCESS_TOKEN`             | no       | Optional owner bearer token for maintenance routes (`POST /api/world/gather`).                                                                                                                          | secret           | —                               |
 | `CF_ACCESS_TEAM_DOMAIN`       | no       | Cloudflare Access team domain for RS256 JWT verification (`Cf-Access-Jwt-Assertion`).                                                                                                                   | secret/env       | —                               |
 | `CF_ACCESS_AUD`               | no       | Cloudflare Access application audience tag paired with `CF_ACCESS_TEAM_DOMAIN`.                                                                                                                         | secret/env       | —                               |
 | `WORLD_WRITE_TOKEN`           | no       | Full write gate: only bearers may POST events or invoke owner routes.                                                                                                                                   | secret           | open sandbox                    |
 | `VITE_WORLD_WRITE_TOKEN`      | no       | Optional build-time write token for private/OBS host builds only (never for public sites).                                                                                                              | `.env` at build  | —                               |
 | `RATE_LIMIT_AI_HOURLY`        | no       | Rolling 1-hour hard cap for server AI calls (Durable Object SQLite).                                                                                                                                    | `wrangler.jsonc` | `200`                           |
-| `RATE_LIMIT_AI_DAILY`         | no       | Rolling 24-hour hard cap for server AI calls (Durable Object SQLite).                                                                                                                                   | `wrangler.jsonc` | `400`                           |
-| `RATE_LIMIT_AI_NEURONS_DAILY` | no       | Rolling 24-hour combined hard cap for Workers AI Neurons across Gemma 4 + Deepgram Aura-1 (stays 2,500 below Cloudflare's 10,000 free Neurons/day tier).                                                | `wrangler.jsonc` | `7500`                          |
+| `RATE_LIMIT_AI_DAILY`         | no       | UTC-daily hard cap for server AI calls (Durable Object SQLite, resets 00:00 UTC).                                                                                                                       | `wrangler.jsonc` | `400`                           |
+| `RATE_LIMIT_AI_NEURONS_DAILY` | no       | UTC-daily combined hard cap for Workers AI Neurons across Gemma 4 + Deepgram Aura-1 (stays 1,500 below Cloudflare's 10,000 free Neurons/UTC-day tier; 1,200 Neurons reserved for Gemma 4 brains).       | `wrangler.jsonc` | `8500`                          |
 | `RATE_LIMIT_TTS_HOURLY`       | no       | Rolling 1-hour hard cap for newly synthesized shared agent TTS clips (Durable Object SQLite).                                                                                                           | `wrangler.jsonc` | `100`                           |
-| `RATE_LIMIT_TTS_DAILY`        | no       | Rolling 24-hour hard cap for newly synthesized shared agent TTS clips (Durable Object SQLite).                                                                                                          | `wrangler.jsonc` | `200`                           |
+| `RATE_LIMIT_TTS_DAILY`        | no       | UTC-daily hard cap for newly synthesized shared agent TTS clips (Durable Object SQLite, resets 00:00 UTC).                                                                                              | `wrangler.jsonc` | `200`                           |
 
 ### Cost & write protection
 
@@ -602,27 +591,29 @@ Planeo enforces multi-layer cost ceilings ([`src/server/auth.ts`](src/server/aut
 [`src/server/workersAI.ts`](src/server/workersAI.ts), [`src/server/aiGuard.ts`](src/server/aiGuard.ts),
 [`src/server/tts.ts`](src/server/tts.ts)):
 
-- **Free-tier Workers AI isolation:** With `AI_PUBLIC_FREE_TIER="true"`, public
-  visitors run Orion & Nova on Cloudflare Workers AI
+- **Pure Cloudflare Workers AI free-tier execution:** With `AI_PUBLIC_FREE_TIER="true"`,
+  Orion, Nova, and Vega run exclusively on Cloudflare Workers AI
   (`@cf/google/gemma-4-26b-a4b-it` + `@cf/deepgram/aura-1`) with
   `enable_thinking: false`, bounded `max_tokens`, a 64 KB image payload cap, a
-  240-char TTS cap, and single-attempt inference (no retry burn). Public callers
-  can never fall back to `GOOGLE_AI_API_KEY`.
-- **Exact Durable Object SQLite call + combined Neuron caps:** `EventHub`
-  persists `usage_log (id, kind, ts, neurons)` in DO SQLite (safely migrated
-  online via `PRAGMA table_info`), enforces rolling hourly/24h caps for AI
-  (`200`/`400`) and TTS (`100`/`200`), a combined `7,500` Neurons/24h hard ceiling
-  across vision, chat, and speech (2,500 Neurons below Cloudflare's 10,000 free
-  Neurons/day tier), and global per-agent cooldowns (`7.5 s` decision / `3 s`
-  chat). Each vision/chat call deducts a pessimistic Neuron reservation _before_
-  inference and reconciles to Cloudflare's exact `usage.neurons` once complete;
-  each Aura-1 clip reserves `ceil(chars * 1.45)` Neurons and is cached in DO
-  SQLite + Edge Cache so repeat/concurrent viewers never spend additional
-  Neurons.
-- **BYOK overflow & owner unlock:** Visitors can supply their own Gemini key via
-  `X-Gemini-Api-Key` (`sessionStorage`-only) to use `gemini-3.5-flash-lite` or
-  continue after the shared daily free cap is spent. Owners can unlock server
-  Gemini (when configured) via `AI_ACCESS_TOKEN` or Cloudflare Access (`CF_ACCESS_*`).
+  240-char TTS cap, and single-attempt inference (no retry burn). No external
+  paid LLM SDK or key is bundled.
+- **Exact Durable Object SQLite call + UTC-daily Neuron caps:** `EventHub`
+  persists `usage_log (id, kind, ts, neurons)` in DO SQLite (aligned to
+  Cloudflare's `00:00 UTC` daily reset), enforces hourly/UTC-daily caps for AI
+  (`200`/`400`) and TTS (`100`/`200`), a combined `8,500` Neurons/UTC-day hard
+  ceiling across vision, chat, and speech (1,500 Neurons below Cloudflare's
+  10,000 free Neurons/UTC-day tier, with `1,200` Neurons reserved exclusively
+  for Gemma 4 brains/captions so voice caps out gracefully at `7,300` without
+  silencing captions or movement), and global per-agent cooldowns (`7.5 s`
+  decision / `3 s` chat). Each vision/chat call deducts a pessimistic Neuron
+  reservation _before_ inference and reconciles to Cloudflare's exact
+  `usage.neurons` once complete; each Aura-1 clip reserves
+  `ceil(chars * 1.45)` Neurons and is cached in DO SQLite + Edge Cache so
+  repeat/concurrent viewers never spend additional Neurons.
+- **Honest HUD cap telemetry:** `aiControlStore` checks remaining Neurons
+  against the exact server reservation floors (`25` Neurons for AI, `120` for
+  TTS against the `1,200`-reserved voice ceiling) and surfaces `Voice Cap` or
+  `Daily Cap · 00:00Z` immediately instead of silently failing under `Voice On`.
 - **Idle & hidden-tab auto-pause:** `aiControlStore` pauses the host loop after
   3 minutes without human interaction, and `useAIAgentController` skips LLM
   calls whenever `document.hidden` is true or before the Start overlay is

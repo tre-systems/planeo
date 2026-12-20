@@ -2,28 +2,22 @@
 # Copy to .dev.vars and fill in. Never commit .dev.vars.
 # In production these are set with `wrangler secret put <NAME>`.
 #
-# By default Planeo runs on Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it
+# Planeo runs purely on Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it
 # for vision/chat and @cf/deepgram/aura-1 for shared agent speech) via the `AI`
-# binding — no external API keys are required for the public free-tier agents.
-# All secrets below are optional.
+# binding — no external API keys are required. All secrets below are optional.
 #
 # Client build-time variables are separate: anything prefixed VITE_
 # (VITE_WORLD_WRITE_TOKEN, VITE_AI_AGENTS_CONFIG, VITE_TTS_ENABLED) is inlined
 # into the browser bundle by Vite — set those in .env / .env.local (or the
-# shell), not here. Never put paid owner tokens in VITE_* for public builds;
-# enter AI_ACCESS_TOKEN at runtime in the AI Agents & Voice modal instead.
+# shell), not here.
 
-# Optional Gemini API key (only used by owner/open sessions when AI_PROVIDER=gemini
-# or Workers AI is disabled — never accessible to public free-tier visitors).
-# GOOGLE_AI_API_KEY=
-
-# Optional passcode to unlock owner features (server Gemini when configured).
+# Optional owner bearer token for maintenance routes (e.g. POST /api/world/gather).
 # AI_ACCESS_TOKEN=
 
 # Public free-tier Workers AI toggle ("false" makes /api/ai/* and /api/tts/* fail closed).
 # AI_PUBLIC_FREE_TIER=true
 
-# For private local dev with no passcode, set AI_REQUIRE_AUTH=false here.
+# For private local dev with no token, set AI_REQUIRE_AUTH=false here.
 # AI_REQUIRE_AUTH=false
 
 # Optional Cloudflare Access JWT verification (Zero Trust).
@@ -37,18 +31,16 @@
 # Optional server-side TTS kill switch: "false" disables /api/tts/:messageId.
 # TTS_ENABLED=false
 
-# Optional provider / model overrides.
-# AI_PROVIDER=workers-ai
+# Optional Workers AI model overrides.
 # WORKERS_AI_MODEL=@cf/google/gemma-4-26b-a4b-it
 # WORKERS_AI_TTS_MODEL=@cf/deepgram/aura-1
-# GOOGLE_TEXT_MODEL=gemini-3.5-flash-lite
-# GOOGLE_VISION_MODEL=gemini-3.5-flash-lite
 
-# Durable Object SQLite rolling hourly/24h hard caps (7,500 combined Neurons
-# across Gemma 4 + Deepgram Aura-1 stays safely inside Cloudflare's 10,000 free
-# Neurons/day allowance).
+# Durable Object SQLite hourly / UTC-daily hard caps (8,500 combined Neurons
+# per UTC day across Gemma 4 + Deepgram Aura-1 stays 1,500 below Cloudflare's
+# 10,000 free Neurons/UTC-day allowance, resetting at 00:00 UTC, with 1,200
+# Neurons reserved for Gemma 4 brains/captions so voice never starves them).
 # RATE_LIMIT_AI_HOURLY=200
 # RATE_LIMIT_AI_DAILY=400
-# RATE_LIMIT_AI_NEURONS_DAILY=7500
+# RATE_LIMIT_AI_NEURONS_DAILY=8500
 # RATE_LIMIT_TTS_HOURLY=100
 # RATE_LIMIT_TTS_DAILY=200

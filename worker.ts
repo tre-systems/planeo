@@ -6,7 +6,6 @@ import {
   handleAiChat,
   handleAiDecision,
   handleAiStatus,
-  handleAuthVerify,
   handleGetTtsAudio,
   handleWorldGather,
 } from "./src/server/routes";
@@ -70,8 +69,6 @@ export default {
     }
 
     if (request.method === "POST") {
-      if (url.pathname === "/api/auth/verify")
-        return withSecurityHeaders(await handleAuthVerify(request, env));
       if (url.pathname === "/api/ai/decision")
         return withSecurityHeaders(await handleAiDecision(request, env));
       if (url.pathname === "/api/ai/chat")

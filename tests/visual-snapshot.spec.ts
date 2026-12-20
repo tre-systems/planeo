@@ -92,17 +92,13 @@ test.describe("Visual Snapshots", () => {
       fullPage: true,
     });
 
-    await page.getByRole("button", { name: /AI Sleeping/i }).click();
-    await expect(
-      page.getByRole("heading", { name: "AI Agents & Voice" }),
-    ).toBeVisible();
-    await page.screenshot({
-      path: "test-results/ai-access-modal.png",
-      fullPage: true,
-    });
+    // The simplified HUD omits the old Key/BYOK button and supports click-to-glide on POV cards.
+    await expect(page.getByRole("button", { name: /^Key$/i })).toHaveCount(0);
+    await page.getByRole("button", { name: /Close chat/i }).click();
     await page
-      .getByRole("button", { name: /Close AI access settings/i })
+      .getByRole("button", { name: /Glide camera over to Vega/i })
       .click();
+    await page.waitForTimeout(300);
 
     const canvas = page.locator("canvas");
     await expect(canvas).toBeVisible();

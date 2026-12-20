@@ -8,10 +8,10 @@ Planeo is an interactive 3D web app where human visitors and AI agents share one
 space. Visitors move a first-person camera through a React Three Fiber world
 with Rapier physics (and see each other as floating eyeballs); AI agents are
 floating eyeballs that render the scene from their own viewpoint, send that view
-to Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it`, or optional BYOK/owner
-Gemini `gemini-3.5-flash-lite`), and decide how to move and what to say. User
+to Cloudflare Workers AI (`@cf/google/gemma-4-26b-a4b-it`), and decide how to
+move, pursue multi-turn goals, and speak via `@cf/deepgram/aura-1`. User
 positions, AI chat, and physics cubes are synchronized between browsers over
-Server-Sent Events. It is a Vite + React SPA served by a single **Cloudflare
+Hibernatable WebSockets. It is a Vite + React SPA served by a single **Cloudflare
 Worker** (`worker.ts` — the whole server), with a single `EventHub` Durable
 Object as the real-time authority (live at <https://planeo.tre.systems>). CI
 redeploys automatically on push to `main` when the `DEPLOY_ENABLED` repo
@@ -77,10 +77,10 @@ Read before substantial work:
   [`.dev.vars.example`](.dev.vars.example)); non-secret world config is in
   [`wrangler.jsonc`](wrangler.jsonc) `vars`; client build-time vars
   (`VITE_WORLD_WRITE_TOKEN`, `VITE_AI_AGENTS_CONFIG`, `VITE_TTS_ENABLED`) go in
-  `.env`/`.env.local` and are inlined by Vite. Default inference and shared agent
-  voices run via the Workers `AI` binding (`@cf/google/gemma-4-26b-a4b-it` +
-  `@cf/deepgram/aura-1`) with no external API key; `GOOGLE_AI_API_KEY` (optional
-  Gemini) is optional.
+  `.env`/`.env.local` and are inlined by Vite. Inference and shared agent
+  voices run exclusively via the Workers `AI` binding
+  (`@cf/google/gemma-4-26b-a4b-it` + `@cf/deepgram/aura-1`) with no external API
+  key required.
 - Node 22+ (`package.json` `engines`).
 
 ## Architecture Rules

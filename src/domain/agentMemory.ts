@@ -26,6 +26,7 @@ export const AgentMemoryStateSchema = z.object({
   minZ: NullableCoordSchema,
   maxZ: NullableCoordSchema,
   notes: z.array(z.string().max(140)).max(MAX_STORED_NOTES),
+  currentGoal: z.string().max(100).optional(),
 });
 
 export type AgentMemoryState = z.infer<typeof AgentMemoryStateSchema>;
@@ -71,6 +72,7 @@ export const recordAgentDecision = (
     action: AIAction;
     position: readonly [number, number];
     memoryNote?: string | undefined;
+    currentGoal?: string | undefined;
   },
 ): AgentMemoryState => {
   let next: AgentMemoryState = prev
@@ -100,6 +102,16 @@ export const recordAgentDecision = (
       );
       deduped.push(cleaned);
       next.notes = deduped.slice(-MAX_STORED_NOTES);
+    }
+  }
+
+  if (entry.currentGoal) {
+    const cleanedGoal = entry.currentGoal
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 100);
+    if (cleanedGoal) {
+      next.currentGoal = cleanedGoal;
     }
   }
 

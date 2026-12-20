@@ -1,14 +1,12 @@
 // AI inference behind the Worker's /api/ai/* routes. Server-only: bundled into
 // the Worker by Wrangler, never by Vite (relative imports only).
 //
-// Provider routing & cost-safety invariants:
-// - Public visitors ("free-tier") run ONLY on Cloudflare Workers AI
-//   (@cf/google/gemma-4-26b-a4b-it) and NEVER touch paid GOOGLE_AI_API_KEY.
-// - Every server-billed call reserves pessimistic Neurons + checks hourly/daily
-//   call limits + global per-agent cooldown in the single EventHub DO SQLite
-//   ledger BEFORE calling the model, then reconciles actual `usage.neurons`.
-// - Visitor BYOK ("byok") calls Gemini 3.5 Flash-Lite on the visitor's own key.
-import { ThinkingLevel, type GenerateContentConfig } from "@google/genai";
+// Cost-safety invariants:
+// - Runs exclusively on Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it).
+// - Every call reserves pessimistic Neurons + checks hourly/UTC-daily call
+//   limits, UTC-daily Neuron ceiling, and global per-agent cooldown in the
+//   single EventHub DO SQLite ledger BEFORE calling the model, then reconciles
+//   actual `usage.neurons`.
 import { z } from "zod";
 
 import {
@@ -25,10 +23,8 @@ import { getAIAgentById, senderDisplayName } from "../domain/aiAgent";
 import { WIRE_FORMAT_VERSION } from "../domain/common";
 import { Message, MessageSchema } from "../domain/message";
 import { log } from "../lib/log";
-import { retry } from "../lib/retry";
 
 import {
-  aiResponseGeminiSchema,
   buildAgentSystemInstruction,
   buildSituation,
   getAgentPersona,
@@ -38,11 +34,6 @@ import {
   consumeDurableBudget,
   reconcileDurableNeurons,
 } from "./aiGuard";
-import {
-  generateTextCompletion,
-  getActiveVisionModelName,
-  getGoogleAIClient,
-} from "./googleAI";
 import { isNearDuplicateLine } from "./tts";
 import {
   ESTIMATED_CHAT_NEURONS,
@@ -70,33 +61,14 @@ const ImageDataUrlSchema = z
   .max(MAX_IMAGE_DATA_URL_BYTES)
   .startsWith("data:image/jpeg;base64,");
 
-export type ResolvedAiProvider = "workers-ai" | "gemini";
+export type ResolvedAiProvider = "workers-ai";
 
 export const resolveAiProvider = (
   env: Partial<Env> & Record<string, unknown>,
   auth: AiAuthResolution,
 ): ResolvedAiProvider | null => {
   if (auth.mode === "denied") return null;
-  if (auth.mode === "byok") return "gemini";
-
-  const workersAiOk = isWorkersAiAvailable(env);
-  // Public free-tier callers are strictly isolated to Cloudflare Workers AI —
-  // never allow them to fall back onto a server-billed GOOGLE_AI_API_KEY.
-  if (auth.mode === "free-tier") {
-    return workersAiOk ? "workers-ai" : null;
-  }
-
-  const hasServerGeminiKey = Boolean(process.env["GOOGLE_AI_API_KEY"]);
-  const explicitProvider = String(
-    env["AI_PROVIDER"] ?? process.env["AI_PROVIDER"] ?? "",
-  ).toLowerCase();
-
-  if (explicitProvider === "gemini" && hasServerGeminiKey) {
-    return "gemini";
-  }
-  if (workersAiOk) return "workers-ai";
-  if (hasServerGeminiKey) return "gemini";
-  return null;
+  return isWorkersAiAvailable(env) ? "workers-ai" : null;
 };
 
 const stripSpeakerPrefix = (text: string, agentName: string): string => {
@@ -170,22 +142,16 @@ export const generateAiChatMessage = async (
     return actionError("unavailable");
   }
 
-  // Server-billed calls count against the Durable Object's exact hourly/daily
-  // call caps, Neuron cap, and global per-agent cooldown; BYOK spends only on
-  // the visitor's own Gemini key.
-  let budgetEntryId: number | undefined;
-  if (auth.mode !== "byok") {
-    const budget = await consumeDurableBudget(env, "ai", {
-      estimatedNeurons: provider === "workers-ai" ? ESTIMATED_CHAT_NEURONS : 0,
-      cooldownKey: `chat:${aiUserId}`,
-      cooldownMs: GLOBAL_CHAT_COOLDOWN_MS,
-    });
-    if (!budget.allowed) {
-      log.warn("ai.chat", "Refusing AI chat call", { reason: "rate-limited" });
-      return actionError("rate-limited");
-    }
-    budgetEntryId = budget.entryId;
+  const budget = await consumeDurableBudget(env, "ai", {
+    estimatedNeurons: ESTIMATED_CHAT_NEURONS,
+    cooldownKey: `chat:${aiUserId}`,
+    cooldownMs: GLOBAL_CHAT_COOLDOWN_MS,
+  });
+  if (!budget.allowed) {
+    log.warn("ai.chat", "Refusing AI chat call", { reason: "rate-limited" });
+    return actionError("rate-limited");
   }
+  const budgetEntryId = budget.entryId;
 
   const agentName = senderDisplayName({ userId: aiUserId });
   const persona = getAgentPersona(aiUserId, agentName);
@@ -194,7 +160,7 @@ export const generateAiChatMessage = async (
       ? memorySummary.trim().slice(0, 400)
       : undefined;
 
-  const systemInstruction = `You are ${agentName}, ${persona.role}, sharing a neon-grid 3D art gallery of giant painted cubes with fellow AI eyeballs and human visitors. ${persona.voiceStyle} Respond as ${agentName} only — never prefix your message with a speaker name or speak for another entity. Keep your reply concise (one or two natural sentences).${boundedMemory ? `\nYour memory from exploring the world: ${boundedMemory}` : ""}`;
+  const systemInstruction = `You are ${agentName}, ${persona.role}, sharing a neon-grid 3D art gallery of giant painted cubes and architectural landmarks with fellow AI eyeballs and human visitors. ${persona.voiceStyle} Respond as ${agentName} only — never prefix your message with a speaker name or speak for another entity. Keep your reply punchy and natural (one short sentence, ideally under 16 words).${boundedMemory ? `\nYour memory from exploring the world: ${boundedMemory}` : ""}`;
 
   const prompt =
     clampHistoryForPrompt(validated.data)
@@ -202,18 +168,9 @@ export const generateAiChatMessage = async (
       .join("\n") + `\n${agentName}:`;
 
   try {
-    let aiResponseText: string | undefined;
-    if (provider === "workers-ai") {
-      const result = await runWorkersAiChat(env, systemInstruction, prompt);
-      await reconcileDurableNeurons(env, budgetEntryId, result.neurons);
-      aiResponseText = result.text;
-    } else {
-      aiResponseText = await generateTextCompletion(
-        prompt,
-        { systemInstruction },
-        auth.byokApiKey,
-      );
-    }
+    const result = await runWorkersAiChat(env, systemInstruction, prompt);
+    await reconcileDurableNeurons(env, budgetEntryId, result.neurons);
+    const aiResponseText = result.text;
 
     if (aiResponseText && aiResponseText.trim()) {
       const cleanedText = stripSpeakerPrefix(aiResponseText, agentName).slice(
@@ -292,22 +249,18 @@ export const generateAiActionAndChat = async (
     return actionError("rate-limited");
   }
 
-  let budgetEntryId: number | undefined;
-  if (auth.mode !== "byok") {
-    const budget = await consumeDurableBudget(env, "ai", {
-      estimatedNeurons:
-        provider === "workers-ai" ? ESTIMATED_VISION_NEURONS : 0,
-      cooldownKey: `decision:${aiAgentId}`,
-      cooldownMs: GLOBAL_DECISION_COOLDOWN_MS,
+  const budget = await consumeDurableBudget(env, "ai", {
+    estimatedNeurons: ESTIMATED_VISION_NEURONS,
+    cooldownKey: `decision:${aiAgentId}`,
+    cooldownMs: GLOBAL_DECISION_COOLDOWN_MS,
+  });
+  if (!budget.allowed) {
+    log.warn("ai.action", "Refusing AI decision call", {
+      reason: "rate-limited",
     });
-    if (!budget.allowed) {
-      log.warn("ai.action", "Refusing AI decision call", {
-        reason: "rate-limited",
-      });
-      return actionError("rate-limited");
-    }
-    budgetEntryId = budget.entryId;
+    return actionError("rate-limited");
   }
+  const budgetEntryId = budget.entryId;
 
   const agent = getAIAgentById(aiAgentId);
   const agentDisplayName = agent?.displayName || aiAgentId;
@@ -329,54 +282,14 @@ export const generateAiActionAndChat = async (
   });
 
   try {
-    let aiResponseText: string | undefined;
-
-    if (provider === "workers-ai") {
-      const result = await runWorkersAiDecision(
-        env,
-        systemInstruction,
-        situation,
-        imageDataUrl,
-      );
-      await reconcileDurableNeurons(env, budgetEntryId, result.neurons);
-      aiResponseText = result.text;
-    } else {
-      const contents = [
-        {
-          role: "user",
-          parts: [
-            { text: situation },
-            { inlineData: { mimeType: "image/jpeg", data: base64ImageData } },
-          ],
-        },
-      ];
-
-      // Minimal thinking keeps latency sub-second and stops hidden thinking
-      // tokens from inflating output token spend on Gemini 3.x models.
-      const config: GenerateContentConfig = {
-        systemInstruction,
-        temperature: 0.4,
-        topP: 0.7,
-        topK: 20,
-        candidateCount: 1,
-        maxOutputTokens: 320,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        responseMimeType: "application/json",
-        responseSchema: aiResponseGeminiSchema,
-      };
-
-      const genAI = getGoogleAIClient(auth.byokApiKey);
-      const result = await retry(
-        () =>
-          genAI.models.generateContent({
-            model: getActiveVisionModelName(),
-            contents,
-            config,
-          }),
-        { attempts: 2 },
-      );
-      aiResponseText = result.text;
-    }
+    const result = await runWorkersAiDecision(
+      env,
+      systemInstruction,
+      situation,
+      imageDataUrl,
+    );
+    await reconcileDurableNeurons(env, budgetEntryId, result.neurons);
+    const aiResponseText = result.text;
 
     if (!aiResponseText || !aiResponseText.trim()) {
       log.warn("ai.action", "Empty response", {

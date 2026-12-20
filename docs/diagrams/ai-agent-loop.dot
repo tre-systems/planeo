@@ -73,15 +73,15 @@ digraph PlaneoAIAgentLoop {
       label=<
         <TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="2">
           <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="17" COLOR="#1e6b43"><B>WORKER ROUTE — POST /api/ai/decision</B></FONT></TD></TR>
-          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#4e7a61">Guards → validated input → Workers AI / Gemini → validated JSON. Every outcome is an ActionResult.</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT POINT-SIZE="12" COLOR="#4e7a61">Guards → validated input → Workers AI Gemma 4 → validated JSON. Every outcome is an ActionResult.</FONT></TD></TR>
         </TABLE>
       >,
       labelloc=t, labeljust=l,
       color="#b8e5c8", fillcolor="#f4fbf6", style="rounded,filled", penwidth=1.8, margin=18
     ];
     guards [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Guards pass?</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">auth/free-tier · DO call + Neuron cap · cooldown</FONT></TD></TR></TABLE>>, shape=diamond, style=filled, width=3.6, height=1.25, fillcolor="#ffffff", color="#1f2f46"];
-    prompt [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Build prompt</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">persona + rolling memory + recent actions + chat + image</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
-    valid [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Valid JSON?</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">AIResponseSchema (+ memoryNote)</FONT></TD></TR></TABLE>>, shape=diamond, style=filled, width=3.0, height=1.1, fillcolor="#ffffff", color="#1f2f46"];
+    prompt [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Build prompt</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">persona + goal + landmark radar + memory + chat + image</FONT></TD></TR></TABLE>>, color="#22865a", fillcolor="#eaf8ef:#ffffff"];
+    valid [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Valid JSON?</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">AIResponseSchema (+ memoryNote, currentGoal)</FONT></TD></TR></TABLE>>, shape=diamond, style=filled, width=3.2, height=1.1, fillcolor="#ffffff", color="#1f2f46"];
     broadcast [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Broadcast chat</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">EVENT_HUB binding</FONT></TD></TR></TABLE>>, color="#0f766e", fillcolor="#e6fffb:#ffffff"];
     none [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>ActionResult error</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">unauthorized · rate-limited · invalid-input · unavailable</FONT></TD></TR></TABLE>>, color="#c53030", fillcolor="#fdeaea:#ffffff"];
     guards -> prompt [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">yes</FONT></TD></TR></TABLE>>];
@@ -89,12 +89,12 @@ digraph PlaneoAIAgentLoop {
     prompt -> valid;
   }
 
-  gemini [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Workers AI Gemma 4 / Gemini</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">Gemma 4 (free tier, 1-shot) · Gemini (BYOK/owner)</FONT></TD></TR></TABLE>>, color="#2264c7", fillcolor="#eaf3ff:#ffffff"];
+  workers_ai [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><TD><B>Cloudflare Workers AI</B></TD></TR><TR><TD CELLPADDING="4"><FONT POINT-SIZE="15">@cf/google/gemma-4-26b-a4b-it (1-shot, no thinking)</FONT></TD></TR></TABLE>>, color="#2264c7", fillcolor="#eaf3ff:#ffffff"];
 
   tick -> decide;
   decide -> guards [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">aiClient POST</FONT></TD></TR></TABLE>>, lhead=cluster_server, ltail=cluster_client];
-  prompt -> gemini [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">env.AI.run / generateContent</FONT></TD></TR></TABLE>>];
-  gemini -> valid [style=dashed, color="#6b7280", fontcolor="#6b7280"];
+  prompt -> workers_ai [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">env.AI.run</FONT></TD></TR></TABLE>>];
+  workers_ai -> valid [style=dashed, color="#6b7280", fontcolor="#6b7280"];
   valid -> broadcast [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">yes — has chatMessage</FONT></TD></TR></TABLE>>];
   valid -> apply [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#3d4a5c">return { ok: true, action }</FONT></TD></TR></TABLE>>, lhead=cluster_client, ltail=cluster_server];
   valid -> none [label=<<TABLE BORDER="1" CELLBORDER="0" STYLE="ROUNDED" COLOR="#d7dee8" BGCOLOR="#ffffff" CELLSPACING="0" CELLPADDING="4"><TR><TD><FONT POINT-SIZE="13" COLOR="#c53030">no / error</FONT></TD></TR></TABLE>>, color="#c53030", fontcolor="#c53030"];

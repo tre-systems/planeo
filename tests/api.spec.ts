@@ -341,7 +341,7 @@ test.describe("AI Cost Protection & Access Control", () => {
     expect(status.budget).toMatchObject({
       aiHourlyLimit: 200,
       aiDailyLimit: 400,
-      aiNeuronsDailyLimit: 7500,
+      aiNeuronsDailyLimit: 8500,
       ttsHourlyLimit: 100,
       ttsDailyLimit: 200,
     });
@@ -433,29 +433,21 @@ test.describe("AI Cost Protection & Access Control", () => {
       reason: "unavailable",
     });
 
-    const verifyRes = await request.post("/api/auth/verify", {
-      data: { token: "wrong-passcode" },
-    });
-    expect(verifyRes.status()).toBe(401);
-
     // Owner-only world gather endpoint rejects unauthenticated public callers.
     const gatherRes = await request.post("/api/world/gather");
     expect(gatherRes.status()).toBe(401);
   });
 
-  test("recognizes BYOK key on status/Gemini routes while rejecting POST /api/tts", async ({
+  test("reports UTC-daily Neuron ceiling on /api/ai/status and rejects POST /api/tts", async ({
     request,
   }) => {
-    const statusRes = await request.get("/api/ai/status", {
-      headers: { "X-Gemini-Api-Key": "AIzaSy-byok-demo-key" },
-    });
+    const statusRes = await request.get("/api/ai/status");
     expect(statusRes.ok()).toBeTruthy();
     const status = await statusRes.json();
-    expect(status.authMode).toBe("byok");
-    expect(status.activeProvider).toBe("byok-gemini");
+    expect(status.authMode).toBe("free-tier");
+    expect(status.budget.aiNeuronsDailyLimit).toBe(8500);
 
     const ttsRes = await request.post("/api/tts", {
-      headers: { "X-Gemini-Api-Key": "AIzaSy-byok-demo-key" },
       data: { text: "hello", userId: "ai-agent-1" },
     });
     expect(ttsRes.status()).toBe(405);

@@ -5,6 +5,7 @@ import { audioQueue } from "@/lib/audioQueue";
 import {
   isAiLoopAllowed,
   isServerBudgetExhausted,
+  isTtsBudgetExhausted,
   useAiControlStore,
 } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
@@ -34,35 +35,30 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
   const {
     authMode,
     serverAiConfigured,
-    activeProvider,
+    serverTtsConfigured,
     budget,
     isPaused,
     isIdlePaused,
     togglePaused,
-    setModalOpen,
   } = useAiControlStore(
     useShallow((s) => ({
       authMode: s.authMode,
       serverAiConfigured: s.serverAiConfigured,
-      activeProvider: s.activeProvider,
+      serverTtsConfigured: s.serverTtsConfigured,
       budget: s.budget,
       isPaused: s.isPaused,
       isIdlePaused: s.isIdlePaused,
       togglePaused: s.togglePaused,
-      setModalOpen: s.setModalOpen,
     })),
   );
 
   const isHost = isConnected && hostId === myId;
-  const budgetExhausted =
-    authMode !== "byok" && isServerBudgetExhausted(budget);
+  const budgetExhausted = isServerBudgetExhausted(budget);
+  const ttsCapped = serverTtsConfigured && isTtsBudgetExhausted(budget);
   const canRunAi =
-    authMode === "byok" ||
-    ((authMode === "owner" ||
-      authMode === "open" ||
-      authMode === "free-tier") &&
-      serverAiConfigured &&
-      !budgetExhausted);
+    (authMode === "owner" || authMode === "open" || authMode === "free-tier") &&
+    serverAiConfigured &&
+    !budgetExhausted;
   const aiActive = isAiLoopAllowed({
     authMode,
     serverAiConfigured,
@@ -71,12 +67,9 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
     isIdlePaused,
   });
 
-  const activeLabel =
-    authMode === "byok"
-      ? "AI Live · BYOK"
-      : activeProvider === "workers-ai"
-        ? "AI Live · Gemma 4"
-        : "AI Live";
+  const budgetTooltip = budget
+    ? `Daily free-tier Neurons: ${budget.aiNeuronsDaily.toLocaleString()} / ${budget.aiNeuronsDailyLimit.toLocaleString()} (resets 00:00 UTC)`
+    : undefined;
 
   return (
     <div className="status-bar" aria-label="World status and shortcuts">
@@ -95,54 +88,44 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
       </div>
 
       {canRunAi ? (
-        <div className="ai-pill-group">
-          <button
-            type="button"
-            className={`status-btn${aiActive ? " status-btn--active" : ""}`}
-            onClick={togglePaused}
-            aria-label={aiActive ? "Pause AI agents" : "Resume AI agents"}
-          >
-            <span
-              className={`status-dot${aiActive ? " status-dot--live" : ""}`}
-              aria-hidden="true"
-            />
-            <span>
-              {aiActive
-                ? activeLabel
-                : isIdlePaused
-                  ? "AI Idle · Resume"
-                  : "AI Paused · Resume"}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="status-btn"
-            onClick={() => setModalOpen(true)}
-            aria-label="AI access and budget settings"
-          >
-            Key
-          </button>
-        </div>
-      ) : (
         <button
           type="button"
-          className="status-btn"
-          onClick={() => setModalOpen(true)}
+          className={`status-btn${aiActive ? " status-btn--active" : ""}`}
+          onClick={togglePaused}
+          title={budgetTooltip}
+          aria-label={aiActive ? "Pause AI agents" : "Resume AI agents"}
         >
-          <span className="status-dot" aria-hidden="true" />
+          <span
+            className={`status-dot${aiActive ? " status-dot--live" : ""}`}
+            aria-hidden="true"
+          />
           <span>
-            {budgetExhausted ? "Free Cap · Add Key" : "AI Sleeping · Unlock"}
+            {aiActive
+              ? "AI Live · Gemma 4"
+              : isIdlePaused
+                ? "AI Idle · Resume"
+                : "AI Paused · Resume"}
           </span>
         </button>
+      ) : (
+        <div className="status-badge" title={budgetTooltip} aria-live="polite">
+          <span className="status-dot" aria-hidden="true" />
+          <span>{budgetExhausted ? "Daily Cap · 00:00Z" : "AI Offline"}</span>
+        </div>
       )}
 
       {ttsEnabled && (
         <button
           type="button"
-          className={`status-btn${!isSpeechMuted ? " status-btn--active" : ""}`}
+          className={`status-btn${!isSpeechMuted && !ttsCapped ? " status-btn--active" : ""}`}
           aria-pressed={!isSpeechMuted}
           aria-label={
             isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
+          }
+          title={
+            ttsCapped
+              ? "Daily voice slice reached — live captions stay active until 00:00 UTC"
+              : undefined
           }
           onClick={() => {
             if (!isSpeechMuted) audioQueue.stopAll();
@@ -150,10 +133,12 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
           }}
         >
           <span
-            className={`status-dot${!isSpeechMuted ? " status-dot--live" : ""}`}
+            className={`status-dot${!isSpeechMuted && !ttsCapped ? " status-dot--live" : ""}`}
             aria-hidden="true"
           />
-          <span>{isSpeechMuted ? "Muted" : "Voice On"}</span>
+          <span>
+            {isSpeechMuted ? "Muted" : ttsCapped ? "Voice Cap" : "Voice On"}
+          </span>
         </button>
       )}
 

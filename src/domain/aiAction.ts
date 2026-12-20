@@ -29,11 +29,12 @@ export const AIActionSchema = z
 export type AIAction = z.infer<typeof AIActionSchema>;
 
 // The full JSON contract the vision model must return: an optional chat line,
-// an optional compact memory note to carry beyond the 5-action window, and the
-// action.
+// an optional compact memory note, an optional persistent multi-turn goal, and
+// the action.
 export const AIResponseSchema = z.object({
   chatMessage: z.string().optional(),
   memoryNote: z.string().max(160).optional(),
+  currentGoal: z.string().max(100).optional(),
   action: AIActionSchema,
 });
 
@@ -52,8 +53,10 @@ export const AgentSelfStateSchema = z.object({
   // Compact rolling summary covering decisions evicted past the 5-action
   // window plus salient observations.
   memorySummary: z.string().max(400).optional(),
-  // Compact relative bearings/distances to nearby agents, visitors, and cubes.
-  nearbySummary: z.string().max(420).optional(),
+  // Persistent multi-turn intention carried across turns until achieved or updated.
+  currentGoal: z.string().max(100).optional(),
+  // Compact relative bearings/distances to nearby agents, visitors, cubes, and landmarks.
+  nearbySummary: z.string().max(600).optional(),
 });
 
 export type AgentSelfState = z.infer<typeof AgentSelfStateSchema>;

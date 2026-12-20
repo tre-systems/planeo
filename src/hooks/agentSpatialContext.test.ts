@@ -41,7 +41,23 @@ describe("buildSpatialRadarSummary", () => {
     expect(summary).toContain("Vega (agent) 3 sq right");
     expect(summary).toContain("Rob (visitor) 1.5 sq ahead");
     expect(summary).toContain("red cube 3 sq ahead");
-    expect(summary!.length).toBeLessThanOrEqual(420);
+    expect(summary).toContain("Central Plinth");
+    expect(summary).toContain("empty");
+    expect(summary!.length).toBeLessThanOrEqual(580);
+  });
+
+  it("reports when a cube is showcasing on the Central Plinth and names the nearest landmark", () => {
+    const summary = buildSpatialRadarSummary({
+      selfId: "ai-agent-1",
+      position: [60, 0],
+      lookAt: [70, 0], // facing +X toward East Archway
+      eyes: [],
+      boxes: [{ id: "box_4", color: "#FFFF00", x: 2, z: -3 }],
+    });
+    expect(summary).toContain(
+      "Central Plinth (6 sq behind) showcasing yellow cube",
+    );
+    expect(summary).toContain("East Archway 3.5 sq ahead");
   });
 
   it("adds a gallery-center hint when near the arena rim", () => {

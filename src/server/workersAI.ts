@@ -41,6 +41,7 @@ export const aiResponseJsonSchema: Record<string, unknown> = {
   properties: {
     chatMessage: { type: "string" },
     memoryNote: { type: "string" },
+    currentGoal: { type: "string" },
     action: {
       type: "object",
       properties: {
@@ -55,19 +56,20 @@ export const aiResponseJsonSchema: Record<string, unknown> = {
       additionalProperties: false,
     },
   },
-  required: ["chatMessage", "memoryNote", "action"],
+  required: ["chatMessage", "memoryNote", "currentGoal", "action"],
   additionalProperties: false,
 };
 
 // Workers AI compiles `json_schema` into a structural grammar without injecting
 // schema `description`s into the prompt, so append a brief field guide so
-// Gemma 4 consistently speaks and actively moves/turns around the scene.
+// Gemma 4 consistently pursues goals, speaks crisply, and explores actively.
 const WORKERS_AI_DECISION_FORMAT_GUIDE = `
 
 Respond ONLY as compact single-line JSON with these exact keys:
-- "chatMessage": one crisp spoken sentence (under 20 words) reacting to what you see or replying to someone — OR "" (empty string) when you are simply turning or repositioning with nothing new to add. Never repeat your recent lines.
-- "memoryNote": short factual note under 12 words about a landmark, painting, or visitor you noticed (or "" if nothing new).
-- "action": {"type":"move","direction":"forward"|"backward","amount":1-5} OR {"type":"turn","direction":"left"|"right","amount":15-45}. Use your spatial radar to turn toward cubes, other agents, and visitors.`;
+- "chatMessage": one punchy spoken line (max 12 words) reacting to a landmark, cube, agent, or visitor — OR "" (empty string) when simply moving/turning with nothing new to say. Never repeat recent lines.
+- "memoryNote": short factual note under 12 words about something new you noticed (or "" if nothing new).
+- "currentGoal": short active intention under 10 words to pursue across turns (e.g. "Push yellow cube onto Central Plinth" or "Inspect the East Archway").
+- "action": {"type":"move","direction":"forward"|"backward","amount":1-5} OR {"type":"turn","direction":"left"|"right","amount":15-45}. Use your spatial radar to navigate intentionally.`;
 
 export interface WorkersAiUsageLike {
   prompt_tokens?: number;
@@ -205,6 +207,9 @@ export const parseAndNormalizeDecisionJson = (
 
   const memoryNote = cleanOptionalString(record["memoryNote"], 160);
   if (memoryNote) normalized["memoryNote"] = memoryNote;
+
+  const currentGoal = cleanOptionalString(record["currentGoal"], 100);
+  if (currentGoal) normalized["currentGoal"] = currentGoal;
 
   const rawAction = record["action"];
   if (rawAction === null || rawAction === undefined) {

@@ -17,89 +17,63 @@ describe("matchesOwnerToken", () => {
 
 describe("authorizeAiRequest", () => {
   it("fails closed by default when AI_REQUIRE_AUTH is true or unset", async () => {
-    const res = await authorizeAiRequest(
-      new Headers(),
-      { AI_REQUIRE_AUTH: "true" },
-      { allowByok: true },
-    );
+    const res = await authorizeAiRequest(new Headers(), {
+      AI_REQUIRE_AUTH: "true",
+    });
     expect(res).toEqual({ mode: "denied" });
 
-    const unsetRes = await authorizeAiRequest(
-      new Headers(),
-      {},
-      { allowByok: true },
-    );
+    const unsetRes = await authorizeAiRequest(new Headers(), {});
     expect(unsetRes).toEqual({ mode: "denied" });
   });
 
   it("allows open access only when AI_REQUIRE_AUTH is explicitly false and no tokens exist", async () => {
-    const open = await authorizeAiRequest(
-      new Headers(),
-      { AI_REQUIRE_AUTH: "false" },
-      { allowByok: false },
-    );
+    const open = await authorizeAiRequest(new Headers(), {
+      AI_REQUIRE_AUTH: "false",
+    });
     expect(open).toEqual({ mode: "open" });
 
-    const gated = await authorizeAiRequest(
-      new Headers(),
-      { AI_REQUIRE_AUTH: "false", AI_ACCESS_TOKEN: "secret" },
-      { allowByok: false },
-    );
+    const gated = await authorizeAiRequest(new Headers(), {
+      AI_REQUIRE_AUTH: "false",
+      AI_ACCESS_TOKEN: "secret",
+    });
     expect(gated).toEqual({ mode: "denied" });
   });
 
   it("grants owner mode for a valid bearer token", async () => {
     const headers = new Headers({ Authorization: "Bearer my-passcode" });
-    const res = await authorizeAiRequest(
-      headers,
-      { AI_REQUIRE_AUTH: "true", AI_ACCESS_TOKEN: "my-passcode" },
-      { allowByok: true },
-    );
+    const res = await authorizeAiRequest(headers, {
+      AI_REQUIRE_AUTH: "true",
+      AI_ACCESS_TOKEN: "my-passcode",
+    });
     expect(res).toEqual({ mode: "owner" });
   });
 
-  it("grants byok mode only when allowByok is true", async () => {
-    const headers = new Headers({ "X-Gemini-Api-Key": "AIzaSy-test-key" });
-    const geminiRes = await authorizeAiRequest(
-      headers,
-      { AI_REQUIRE_AUTH: "true" },
-      { allowByok: true },
-    );
-    expect(geminiRes).toEqual({ mode: "byok", byokApiKey: "AIzaSy-test-key" });
-
-    const ttsRes = await authorizeAiRequest(
-      headers,
-      { AI_REQUIRE_AUTH: "true" },
-      { allowByok: false },
-    );
-    expect(ttsRes).toEqual({ mode: "denied" });
-  });
-
-  it("grants free-tier on AI routes when enabled, but never on TTS routes", async () => {
+  it("grants free-tier only when allowPublicFreeTier and AI_PUBLIC_FREE_TIER are enabled", async () => {
     const aiRes = await authorizeAiRequest(
       new Headers(),
       { AI_REQUIRE_AUTH: "true", AI_PUBLIC_FREE_TIER: "true" },
-      { allowByok: true, allowPublicFreeTier: true },
+      { allowPublicFreeTier: true },
     );
     expect(aiRes).toEqual({ mode: "free-tier" });
 
-    // Even with AI_PUBLIC_FREE_TIER="true", TTS must remain denied for public visitors.
-    const ttsRes = await authorizeAiRequest(
+    // Owner-only routes (such as /api/world/gather) never grant free-tier.
+    const ownerOnlyRes = await authorizeAiRequest(
       new Headers(),
       { AI_REQUIRE_AUTH: "true", AI_PUBLIC_FREE_TIER: "true" },
-      { allowByok: false, allowPublicFreeTier: false },
+      { allowPublicFreeTier: false },
     );
-    expect(ttsRes).toEqual({ mode: "denied" });
+    expect(ownerOnlyRes).toEqual({ mode: "denied" });
 
-    // BYOK and owner credentials still take precedence over free-tier.
-    const byokOverFree = await authorizeAiRequest(
-      new Headers({ "X-Gemini-Api-Key": "AIzaSy-visitor" }),
-      { AI_REQUIRE_AUTH: "true", AI_PUBLIC_FREE_TIER: "true" },
-      { allowByok: true, allowPublicFreeTier: true },
+    // Owner bearer tokens still take precedence over free-tier.
+    const ownerOverFree = await authorizeAiRequest(
+      new Headers({ Authorization: "Bearer owner-secret" }),
+      {
+        AI_REQUIRE_AUTH: "true",
+        AI_PUBLIC_FREE_TIER: "true",
+        AI_ACCESS_TOKEN: "owner-secret",
+      },
+      { allowPublicFreeTier: true },
     );
-    expect(byokOverFree).toEqual({
-      mode: "byok",
-      byokApiKey: "AIzaSy-visitor",
-    });
+    expect(ownerOverFree).toEqual({ mode: "owner" });
   });
 });

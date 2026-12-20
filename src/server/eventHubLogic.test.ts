@@ -12,6 +12,7 @@ import {
   mergeBox,
   mergeEye,
   pickHost,
+  startOfUtcDay,
 } from "./eventHubLogic";
 
 import type { BoxEventType } from "../domain/box";
@@ -327,5 +328,12 @@ describe("buildAgentSeedEyes", () => {
 
   it("seeds none when totalAgents is 0", () => {
     expect(buildAgentSeedEyes(agents, 0, -11.9, now)).toEqual([]);
+  });
+});
+
+describe("startOfUtcDay", () => {
+  it("floors any timestamp to 00:00:00.000 UTC of that date", () => {
+    const sample = Date.UTC(2026, 11, 20, 17, 46, 14, 512);
+    expect(startOfUtcDay(sample)).toBe(Date.UTC(2026, 11, 20, 0, 0, 0, 0));
   });
 });

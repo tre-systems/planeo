@@ -1,6 +1,6 @@
 // In-memory rolling agent memory shared between useAIAgentController (which
-// writes decisions/notes) and useAiChat (which reads memorySummary so text
-// replies remember what the agent explored). Read via getState() — never
+// writes decisions/notes/goals) and useAiChat (which reads memorySummary so
+// text replies remember what the agent explored). Read via getState() — never
 // subscribed to in React components.
 import { create } from "zustand";
 
@@ -19,11 +19,13 @@ interface AgentMemoryStoreState {
     action: AIAction,
     position: readonly [number, number],
     memoryNote?: string | undefined,
+    currentGoal?: string | undefined,
   ) => AgentMemoryState;
   hydrateAgentMemory: (agentId: string, memory: AgentMemoryState) => void;
   getSelfMemory: (agentId: string) => {
     lastActions: AIAction[];
     memorySummary?: string | undefined;
+    currentGoal?: string | undefined;
   };
   reset: () => void;
 }
@@ -31,11 +33,12 @@ interface AgentMemoryStoreState {
 export const useAgentMemoryStore = create<AgentMemoryStoreState>()(
   (set, get) => ({
     memories: {},
-    recordDecision: (agentId, action, position, memoryNote) => {
+    recordDecision: (agentId, action, position, memoryNote, currentGoal) => {
       const updated = recordAgentDecision(get().memories[agentId], {
         action,
         position,
         memoryNote,
+        currentGoal,
       });
       set((state) => ({
         memories: {
@@ -65,9 +68,11 @@ export const useAgentMemoryStore = create<AgentMemoryStoreState>()(
       const mem = get().memories[agentId];
       if (!mem) return { lastActions: [] };
       const summary = formatAgentMemorySummary(mem);
-      return summary
-        ? { lastActions: mem.lastActions, memorySummary: summary }
-        : { lastActions: mem.lastActions };
+      return {
+        lastActions: mem.lastActions,
+        ...(summary ? { memorySummary: summary } : {}),
+        ...(mem.currentGoal ? { currentGoal: mem.currentGoal } : {}),
+      };
     },
     reset: () => set({ memories: {} }),
   }),

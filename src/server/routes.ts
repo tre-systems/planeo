@@ -13,8 +13,7 @@ import {
   resolveAiProvider,
 } from "./ai";
 import { getDurableBudgetStatus, readBudgetLimits } from "./aiGuard";
-import { authorizeAiRequest, matchesOwnerToken } from "./auth";
-import { getActiveVisionModelName } from "./googleAI";
+import { authorizeAiRequest } from "./auth";
 import { getActiveWorkersTtsModelName, isWorkersTtsAvailable } from "./tts";
 import { getActiveWorkersAiModelName } from "./workersAI";
 
@@ -43,10 +42,6 @@ const ChatBodySchema = z.object({
   memorySummary: z.string().max(400).optional(),
 });
 
-const AuthVerifyBodySchema = z.object({
-  token: z.string().min(1).max(256),
-});
-
 const TTS_MESSAGE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const TTS_CACHE_TTL_SECONDS = 86_400;
 
@@ -60,28 +55,18 @@ export const handleAiStatus = async (
   env: Env,
 ): Promise<Response> => {
   const auth = await authorizeAiRequest(request.headers, env, {
-    allowByok: true,
     allowPublicFreeTier: true,
   });
   const limits = readBudgetLimits(env);
   const usage = await getDurableBudgetStatus(env);
   const envRecord = env as Partial<Env> & Record<string, unknown>;
   const provider = resolveAiProvider(envRecord, auth);
-  const serverAiConfigured = provider !== null && auth.mode !== "byok";
-  const activeProvider =
-    auth.mode === "byok"
-      ? "byok-gemini"
-      : provider === "workers-ai"
-        ? "workers-ai"
-        : provider === "gemini"
-          ? "gemini"
-          : "none";
+  const serverAiConfigured = provider !== null;
+  const activeProvider = provider === "workers-ai" ? "workers-ai" : "none";
   const activeModel =
     activeProvider === "workers-ai"
       ? getActiveWorkersAiModelName(envRecord)
-      : activeProvider === "byok-gemini" || activeProvider === "gemini"
-        ? getActiveVisionModelName()
-        : "";
+      : "";
   const serverTtsConfigured = isWorkersTtsAvailable(envRecord);
   const ttsModel = serverTtsConfigured
     ? getActiveWorkersTtsModelName(envRecord)
@@ -119,23 +104,6 @@ export const handleAiStatus = async (
   );
 };
 
-export const handleAuthVerify = async (
-  request: Request,
-  env: Env,
-): Promise<Response> => {
-  const body = AuthVerifyBodySchema.safeParse(await readJson(request));
-  if (!body.success) {
-    return Response.json({ ok: false }, { status: 400 });
-  }
-  if (!matchesOwnerToken(body.data.token.trim(), env)) {
-    return Response.json({ ok: false }, { status: 401 });
-  }
-  return Response.json(
-    { ok: true, mode: "owner" as const },
-    { headers: { "Cache-Control": "no-store" } },
-  );
-};
-
 export const handleAiDecision = async (
   request: Request,
   env: Env,
@@ -143,7 +111,6 @@ export const handleAiDecision = async (
   const body = DecisionBodySchema.safeParse(await readJson(request));
   if (!body.success) return Response.json(INVALID, { status: 400 });
   const auth = await authorizeAiRequest(request.headers, env, {
-    allowByok: true,
     allowPublicFreeTier: true,
   });
   const result = await generateAiActionAndChat(
@@ -164,7 +131,6 @@ export const handleAiChat = async (
   const body = ChatBodySchema.safeParse(await readJson(request));
   if (!body.success) return Response.json(INVALID, { status: 400 });
   const auth = await authorizeAiRequest(request.headers, env, {
-    allowByok: true,
     allowPublicFreeTier: true,
   });
   const result = await generateAiChatMessage(
@@ -193,7 +159,6 @@ export const handleGetTtsAudio = async (
   }
 
   const auth = await authorizeAiRequest(request.headers, env, {
-    allowByok: true,
     allowPublicFreeTier: true,
   });
   if (auth.mode === "denied") {
@@ -266,7 +231,6 @@ export const handleWorldGather = async (
   env: Env,
 ): Promise<Response> => {
   const auth = await authorizeAiRequest(request.headers, env, {
-    allowByok: false,
     allowPublicFreeTier: false,
   });
   if (auth.mode !== "owner" && auth.mode !== "open") {

@@ -224,6 +224,7 @@ export const useAIAgentController = (myId: string) => {
           ...(memory.memorySummary
             ? { memorySummary: memory.memorySummary }
             : {}),
+          ...(memory.currentGoal ? { currentGoal: memory.currentGoal } : {}),
           ...(nearbySummary ? { nearbySummary } : {}),
         };
 
@@ -257,9 +258,9 @@ export const useAIAgentController = (myId: string) => {
 
         const movementAction: AIAction = decision.value.action;
 
-        // Fold the decision (including "none") and optional note into the
-        // agent's rolling long-term memory, and sync to EventHub SQLite so
-        // memory persists across Host handoffs and empty rooms.
+        // Fold the decision (including "none"), optional note, and active goal
+        // into the agent's rolling long-term memory, and sync to EventHub
+        // SQLite so memory persists across Host handoffs and empty rooms.
         const updatedMemory = useAgentMemoryStore
           .getState()
           .recordDecision(
@@ -267,6 +268,7 @@ export const useAIAgentController = (myId: string) => {
             movementAction,
             roundedPos,
             decision.value.memoryNote,
+            decision.value.currentGoal,
           );
         useEventStore.getState().sendAgentMemory(agentId, updatedMemory);
 

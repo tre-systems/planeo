@@ -264,3 +264,9 @@ export const buildAgentSeedEyes = (
       t: now,
     };
   });
+
+// Align daily Neuron & call ceilings with Cloudflare Workers AI's 00:00 UTC reset.
+export const startOfUtcDay = (nowMs: number): number => {
+  const date = new Date(nowMs);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+};

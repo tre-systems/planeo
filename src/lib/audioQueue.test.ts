@@ -116,4 +116,39 @@ describe("AudioPlaybackQueue", () => {
     expect(blocked).toHaveBeenCalledTimes(1);
     expect(queue.getActiveId()).toBeNull();
   });
+
+  it("recovers via the stall watchdog if an active audio element never fires ended", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeAdapter();
+      const queue = new AudioPlaybackQueue(fake.adapter, 1000);
+      const ended: string[] = [];
+
+      queue.enqueue({
+        id: "stalled",
+        src: "blob:stalled",
+        onEnd: () => ended.push("stalled"),
+      });
+      queue.enqueue({
+        id: "next",
+        src: "blob:next",
+        onEnd: () => ended.push("next"),
+      });
+
+      await Promise.resolve();
+      expect(queue.getActiveId()).toBe("stalled");
+
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+
+      expect(ended).toEqual(["stalled"]);
+      expect(queue.getActiveId()).toBe("next");
+      expect(fake.played).toEqual(["blob:stalled", "blob:next"]);
+
+      fake.finishCurrent();
+      expect(queue.getActiveId()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

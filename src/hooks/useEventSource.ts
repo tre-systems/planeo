@@ -15,13 +15,20 @@ export const useEventSource = (myId: string) => {
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) connectToEventSource(myId);
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        useEventStore.getState().checkStreamHealth();
+      }
+    };
     window.addEventListener("pagehide", onUnload);
     window.addEventListener("beforeunload", onUnload);
     window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("pagehide", onUnload);
       window.removeEventListener("beforeunload", onUnload);
       window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       disconnectFromEventSource();
     };
   }, [connectToEventSource, disconnectFromEventSource, myId]);

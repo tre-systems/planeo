@@ -28,6 +28,31 @@ export const postWorldEvent = (
   }).catch((error) => onError?.(error));
 };
 
+// Heartbeat POST used for periodic 10 s presence keepalives. Uses fetch rather
+// than sendBeacon so the client can read `{ subscribed }` from EventHub and
+// self-heal immediately if the server dropped a half-open SSE stream.
+export const postHeartbeatEvent = async (
+  payload: unknown,
+): Promise<{ subscribed?: boolean } | undefined> => {
+  try {
+    const response = await fetch(EVENTS_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...worldWriteHeaders() },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+    if (!response.ok) return undefined;
+    const data: unknown = await response.json();
+    if (typeof data === "object" && data !== null && "subscribed" in data) {
+      const sub = (data as { subscribed?: unknown }).subscribed;
+      if (typeof sub === "boolean") return { subscribed: sub };
+    }
+    return {};
+  } catch {
+    return undefined;
+  }
+};
+
 // Awaited POST that surfaces failures: non-2xx and network errors are logged
 // with the human-readable `kind` woven in; `onError` lets a caller react.
 export const postWorldEventChecked = async (

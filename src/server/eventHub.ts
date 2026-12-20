@@ -26,6 +26,7 @@ import {
 import {
   EYE_MAX_AGE_MS,
   EYE_PURGE_INTERVAL_MS,
+  SUBSCRIBER_HEARTBEAT_TIMEOUT_MS,
 } from "../domain/realtimeConstants";
 import { EYE_Y_POSITION } from "../domain/sceneConstants";
 import { log } from "../lib/log";
@@ -532,7 +533,11 @@ export class EventHub extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.purgeStale();
     if (this.subs.size > 0) {
-      const ping = encoder.encode(": keepalive\n\n");
+      // Named `ping` event (not just a `:` comment) so browser EventSource
+      // clients can observe SSE liveness via `addEventListener("ping", ...)`
+      // without triggering `onmessage` JSON parsing, while still flushing a
+      // keepalive frame every 10 s well inside Cloudflare's 100 s idle limit.
+      const ping = encoder.encode("event: ping\ndata: 1\n\n");
       for (const subscriber of [...this.subs]) {
         this.writeRaw(subscriber, ping);
       }
@@ -703,11 +708,13 @@ export class EventHub extends DurableObject<Env> {
     return false;
   }
 
-  private markClientActive(clientId: string): void {
+  private markClientActive(clientId: string): boolean {
     const now = Date.now();
+    let matched = false;
     let promoted = false;
     for (const sub of this.subs) {
       if (sub.clientId === clientId) {
+        matched = true;
         sub.lastHeartbeatAt = now;
         if (!sub.active) {
           sub.active = true;
@@ -716,6 +723,7 @@ export class EventHub extends DurableObject<Env> {
       }
     }
     if (promoted) this.electHost();
+    return matched;
   }
 
   // --- POST: ingest client/AI events ---------------------------------------
@@ -800,15 +808,16 @@ export class EventHub extends DurableObject<Env> {
       // pre-start tabs. Ignore stale in-flight eyeUpdates that arrive right
       // after a verified clean-leave beacon so departed eyeballs don't bounce
       // back as ghosts.
+      let subscribed: boolean | undefined;
       if (!this.agentIds.has(validated.data.id)) {
         const leftAt = this.recentlyLeft.get(validated.data.id);
         if (leftAt !== undefined) {
           if (Date.now() - leftAt < RECENT_LEAVE_GRACE_MS) {
-            return Response.json({ ok: true });
+            return Response.json({ ok: true, subscribed: false });
           }
           this.recentlyLeft.delete(validated.data.id);
         }
-        this.markClientActive(validated.data.id);
+        subscribed = this.markClientActive(validated.data.id);
       }
       this.setEye(
         validated.data.id,
@@ -816,6 +825,9 @@ export class EventHub extends DurableObject<Env> {
         validated.data.l,
         validated.data.name,
       );
+      if (subscribed !== undefined) {
+        return Response.json({ ok: true, subscribed });
+      }
     } else if (event.type === "chatMessage") {
       this.recordChatMessage(event);
       this.broadcast(event);
@@ -999,10 +1011,14 @@ export class EventHub extends DurableObject<Env> {
   private purgeStale(): void {
     const now = Date.now();
     // Drop any active subscriber whose eye keepalive stopped arriving past
-    // EYE_MAX_AGE_MS (e.g. abrupt Wi-Fi drop without TCP FIN) so a zombie
-    // socket can never hold the Host role indefinitely.
+    // SUBSCRIBER_HEARTBEAT_TIMEOUT_MS (75 s — above Chrome/Brave's 60 s
+    // background-tab timer throttle, yet still reaping abrupt Wi-Fi drops) so
+    // a zombie socket can never hold the Host role indefinitely.
     for (const sub of [...this.subs]) {
-      if (sub.active && now - sub.lastHeartbeatAt > EYE_MAX_AGE_MS) {
+      if (
+        sub.active &&
+        now - sub.lastHeartbeatAt > SUBSCRIBER_HEARTBEAT_TIMEOUT_MS
+      ) {
         this.drop(sub);
       }
     }

@@ -24,12 +24,22 @@ import { useRawEyeEventStore } from "./rawEyeEventStore";
 
 // Delay before rebuilding a CLOSED EventSource (one that gave up retrying).
 const RECONNECT_DELAY_MS = 3000;
+// EventHub emits a named `ping` event every 10 s; >25 s of silence means the
+// SSE pipe went silently half-open (e.g. HTTP/3 or proxy drop without FIN).
+const SSE_SILENCE_TIMEOUT_MS = 25_000;
+const VISIBILITY_STALE_TIMEOUT_MS = 15_000;
+const LIVENESS_CHECK_INTERVAL_MS = 5_000;
+const FORCE_RECONNECT_MIN_GAP_MS = 5_000;
+
 // The id and per-stream secret used for the current connection: reconnects
 // reuse clientId and mint a fresh streamToken so leave beacons can only close
 // the caller's own stream.
 let lastClientId: string | undefined;
 let activeStreamToken: string | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let livenessTimer: ReturnType<typeof setInterval> | null = null;
+let lastServerEventAt = 0;
+let lastForcedReconnectAt = 0;
 
 const sendLeaveBeacon = (clientId: string, streamToken: string): void => {
   const url = `/api/events?leave=1&id=${encodeURIComponent(clientId)}&sid=${encodeURIComponent(streamToken)}`;
@@ -56,6 +66,8 @@ interface EventStoreState {
 interface EventStoreActions {
   connect: (myId: string) => void;
   disconnect: () => void;
+  forceReconnect: (reason: string) => void;
+  checkStreamHealth: () => void;
   sendBoxUpdate: (boxUpdate: ValidatedBoxUpdatePayloadType) => void;
   sendChatMessage: (message: ChatMessageEventType) => Promise<void>;
   _handleMessage: (event: MessageEvent) => void;
@@ -114,9 +126,14 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
         }
+        if (livenessTimer) {
+          clearInterval(livenessTimer);
+          livenessTimer = null;
+        }
         lastClientId = myId;
         const streamToken = crypto.randomUUID();
         activeStreamToken = streamToken;
+        lastServerEventAt = Date.now();
         const es = new EventSource(
           `/api/events?id=${encodeURIComponent(myId)}&sid=${encodeURIComponent(streamToken)}`,
         );
@@ -128,6 +145,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
         });
 
         es.onopen = () => {
+          lastServerEventAt = Date.now();
           set((state) => {
             state.isConnected = true;
             state.connectedAt = Date.now();
@@ -135,14 +153,71 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             state.hasReceivedInitialHost = false;
           });
         };
+        es.addEventListener("ping", () => {
+          lastServerEventAt = Date.now();
+        });
         es.onmessage = (event: MessageEvent) => get()._handleMessage(event);
         es.onerror = (event: Event) => get()._handleError(event);
+
+        livenessTimer = setInterval(() => {
+          if (
+            get().isConnected &&
+            Date.now() - lastServerEventAt > SSE_SILENCE_TIMEOUT_MS
+          ) {
+            get().forceReconnect("SSE stream silent past watchdog timeout");
+          }
+        }, LIVENESS_CHECK_INTERVAL_MS);
+      },
+
+      forceReconnect: (reason: string) => {
+        if (!lastClientId) return;
+        const now = Date.now();
+        if (now - lastForcedReconnectAt < FORCE_RECONNECT_MIN_GAP_MS) return;
+        lastForcedReconnectAt = now;
+        log.warn("sse", "Forcing SSE reconnect", { reason });
+
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (livenessTimer) {
+          clearInterval(livenessTimer);
+          livenessTimer = null;
+        }
+        const es = get().eventSourceInstance;
+        if (es) {
+          es.onopen = null;
+          es.onmessage = null;
+          es.onerror = null;
+          es.close();
+        }
+        activeStreamToken = undefined;
+        set({
+          eventSourceInstance: null,
+          isConnected: false,
+          hostId: null,
+          hasReceivedInitialHost: false,
+        });
+        get().connect(lastClientId);
+      },
+
+      checkStreamHealth: () => {
+        if (
+          get().isConnected &&
+          Date.now() - lastServerEventAt > VISIBILITY_STALE_TIMEOUT_MS
+        ) {
+          get().forceReconnect("SSE stream stale after returning to tab");
+        }
       },
 
       disconnect: () => {
         if (reconnectTimer) {
           clearTimeout(reconnectTimer);
           reconnectTimer = null;
+        }
+        if (livenessTimer) {
+          clearInterval(livenessTimer);
+          livenessTimer = null;
         }
         const es = get().eventSourceInstance;
         if (es) {
@@ -192,6 +267,7 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
       // Direct fan-out: each event type goes straight to the store that owns
       // it. `data` is already narrowed by the discriminated union — no casts.
       _handleMessage: (event: MessageEvent) => {
+        lastServerEventAt = Date.now();
         try {
           const raw: unknown = JSON.parse(event.data);
           if (

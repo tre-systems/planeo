@@ -447,4 +447,67 @@ test.describe("AI Cost Protection & Access Control", () => {
     expect(ttsRes.status()).toBe(405);
     expect(await ttsRes.json()).toEqual({ ok: false, reason: "unauthorized" });
   });
+
+  test("reports subscribed status on human eyeUpdate heartbeats so half-open SSE self-heals", async ({
+    request,
+    page,
+  }) => {
+    const ghostId = `unsub_${Date.now()}`;
+    const unsubRes = await request.post(API_ENDPOINT, {
+      data: {
+        type: "eyeUpdate",
+        id: ghostId,
+        p: [0, -11.9, 0],
+        l: [0, -11.9, -5],
+        t: Date.now(),
+      },
+    });
+    expect(unsubRes.ok()).toBeTruthy();
+    expect(await unsubRes.json()).toEqual({ ok: true, subscribed: false });
+
+    await page.goto("/");
+    const liveId = `live_${Date.now()}`;
+    const liveSid = crypto.randomUUID();
+    const subscribedResult = await page.evaluate(
+      async ({ id, sid }) => {
+        return await new Promise<unknown>((resolve, reject) => {
+          const es = new EventSource(
+            `/api/events?id=${encodeURIComponent(id)}&sid=${encodeURIComponent(sid)}`,
+          );
+          const timeout = setTimeout(() => {
+            es.close();
+            reject(new Error("SSE open timed out"));
+          }, 5000);
+          es.onopen = async () => {
+            clearTimeout(timeout);
+            try {
+              const res = await fetch("/api/events", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  type: "eyeUpdate",
+                  id,
+                  p: [1, -11.9, 1],
+                  l: [1, -11.9, -4],
+                  t: Date.now(),
+                }),
+              });
+              const json = await res.json();
+              es.close();
+              await fetch(
+                `/api/events?leave=1&id=${encodeURIComponent(id)}&sid=${encodeURIComponent(sid)}`,
+                { method: "POST" },
+              );
+              resolve(json);
+            } catch (err) {
+              es.close();
+              reject(err);
+            }
+          };
+        });
+      },
+      { id: liveId, sid: liveSid },
+    );
+    expect(subscribedResult).toEqual({ ok: true, subscribed: true });
+  });
 });

@@ -29,6 +29,10 @@ export interface AudioPlayerAdapter {
 }
 
 const MAX_PENDING_LIVE_ITEMS = 3;
+// Max wall-clock duration for a single 240-char utterance (~18 s max real
+// speech). Guarantees a stalled browser media element can never deadlock the
+// sequential queue forever.
+const MAX_CLIP_PLAYBACK_MS = 45_000;
 // Tiny 44-byte silent PCM WAV used to prime Safari/Chrome autoplay inside the
 // Start overlay click gesture.
 const SILENT_WAV_DATA_URI =
@@ -106,12 +110,25 @@ const createBrowserAudioAdapter = (): AudioPlayerAdapter => {
 
 export class AudioPlaybackQueue {
   private readonly adapter: AudioPlayerAdapter;
+  private readonly maxClipMs: number;
   private readonly pending: QueuedAudioItem[] = [];
   private active: QueuedAudioItem | null = null;
+  private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private playbackSeq = 0;
 
-  constructor(adapter: AudioPlayerAdapter = createBrowserAudioAdapter()) {
+  constructor(
+    adapter: AudioPlayerAdapter = createBrowserAudioAdapter(),
+    maxClipMs: number = MAX_CLIP_PLAYBACK_MS,
+  ) {
     this.adapter = adapter;
+    this.maxClipMs = maxClipMs;
+  }
+
+  private clearActiveTimer(): void {
+    if (this.activeTimer !== null) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
   }
 
   unlock(): void {
@@ -152,6 +169,7 @@ export class AudioPlaybackQueue {
       const stopped = this.active;
       this.active = null;
       this.playbackSeq += 1;
+      this.clearActiveTimer();
       this.adapter.stop();
       stopped.onCancelled?.();
       this.pump();
@@ -160,6 +178,7 @@ export class AudioPlaybackQueue {
 
   stopAll(): void {
     this.playbackSeq += 1;
+    this.clearActiveTimer();
     const prevActive = this.active;
     this.active = null;
     const prevPending = this.pending.splice(0, this.pending.length);
@@ -184,10 +203,19 @@ export class AudioPlaybackQueue {
 
     const finish = (cb?: () => void) => {
       if (this.playbackSeq !== seq) return;
+      this.clearActiveTimer();
       this.active = null;
       cb?.();
       this.pump();
     };
+
+    if (this.maxClipMs > 0) {
+      this.activeTimer = setTimeout(() => {
+        if (this.playbackSeq !== seq) return;
+        this.adapter.stop();
+        finish(next.onEnd);
+      }, this.maxClipMs);
+    }
 
     void this.adapter
       .play(next.src, {

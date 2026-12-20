@@ -151,9 +151,11 @@ are tracked in [`docs/BACKLOG.md`](docs/BACKLOG.md#pattern-consistency--gaps).
   agents (`Orion`, `Nova`) so agents remain in the world across pauses and empty
   rooms.
 - **Self-rescheduling alarm with zero-cost idle hibernation.** The DO's `alarm()`
-  purges stale subscribers/eyes and emits an SSE `: keepalive` comment, and only
-  re-arms while live subscribers or transient (non-agent) human eyes remain — so
-  an empty world stops alarms and hibernates at $0.
+  purges stale subscribers (after 75 s without a heartbeat, safely above browser
+  60 s background-tab timer throttling) and stale human eyes (30 s), emits a
+  named `event: ping` SSE heartbeat every 10 s, and only re-arms while live
+  subscribers or transient (non-agent) human eyes remain — so an empty world
+  stops alarms and hibernates at $0.
 - **`src/server/` is the server boundary.** Everything under it is bundled
   only by Wrangler into the Worker, never by Vite into the client, and its
   only entry points are the explicit routes `worker.ts` wires up. Each route
@@ -331,26 +333,31 @@ and backed by DO SQLite (`world_boxes`, `world_agents`, `chat_history`);
 `broadcast` writes `data:<json>\n\n` to every live subscriber; `setBox`
 preserves a box's color across updates; a recurring DO `alarm` (every 10 s while
 subscribers or transient human eyes exist) runs `purgeStale` (dropping active
-subscribers whose `lastHeartbeatAt` exceeded 30 s and sweeping stale human eyes
-while exempting persistent AI agents) and writes an SSE `: keepalive` comment.
-The oldest active subscriber is the elected `host`; activating or dropping a
-subscriber re-elects, and on a change the DO broadcasts a `host` event. Boxes
-are initialized once from `NUMBER_OF_BOXES` at positions
+subscribers whose `lastHeartbeatAt` exceeded 75 s and sweeping stale human eyes
+past 30 s while exempting persistent AI agents) and writes a named `event: ping` SSE heartbeat. On human `eyeUpdate` POSTs, the DO
+returns `{ ok: true, subscribed }` so clients detect any dropped stream on their
+next 10 s heartbeat. The oldest active subscriber is the elected `host`;
+activating or dropping a subscriber re-elects, and on a change the DO broadcasts
+a `host` event. Boxes are initialized once from `NUMBER_OF_BOXES` at positions
 `[i*15 - (N-1)*7.5, 5, -20]` with colors cycled from a 12-entry palette.
 
 On the client, `useEventSource` opens
-`EventSource("/api/events?id=<myId>&sid=<streamToken>")`, calls `disconnect()`
-on `pagehide`/`beforeunload` (sending the authenticated leave beacon via
+`EventSource("/api/events?id=<myId>&sid=<streamToken>")`, listens to named
+`ping` heartbeats with a 25 s silence watchdog (`forceReconnect` on half-open
+streams or stale visibility restores), calls `disconnect()` on
+`pagehide`/`beforeunload` (sending the authenticated leave beacon via
 `sendBeacon` with `fetch(..., { keepalive: true })` fallback), and reconnects on
 bfcache `pageshow`. `eventStore._handleMessage` `safeParse`s each message and
 fans out directly to the owning store: `eyeUpdate → rawEyeEventStore.setEye`,
 `eyeLeave → rawEyeEventStore.removeEye`, `chatMessage → communicationStore`
-(deduplicated by `id`, with historical replays suppressed from unread badges and
-auto-TTS), `box → boxStore`, and `host → eventStore.hostId` (hydrating box
-handoff snapshots first). `useEyePositionReporting` polls the camera every
-100 ms and sends an `eyeUpdate` through `postWorldEvent` when the rounded
-position/look changed, on a 10 s wall-clock keepalive, and immediately on SSE
-(re)connect or tab visibility return. `useEyesDataSynchronizer` maps raw eye
+(deduplicated by `id`, marking messages before the initial `host` event as
+historical replays suppressed from unread badges and auto-TTS),
+`box → boxStore`, and `host → eventStore.hostId` (hydrating box handoff
+snapshots first). `useEyePositionReporting` polls the camera every 100 ms and
+sends an `eyeUpdate` through `postWorldEvent` when the rounded position/look
+changed, and through `postHeartbeatEvent` on a 10 s wall-clock keepalive (and
+immediately on SSE (re)connect or tab visibility return) — triggering
+`forceReconnect()` immediately if the server reports `subscribed: false`. `useEyesDataSynchronizer` maps raw eye
 records into the animated `eyesStore` for rendering and sweeps stale non-agent
 records on the shared purge clock.
 

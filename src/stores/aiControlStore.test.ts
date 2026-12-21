@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   IDLE_PAUSE_MS,
+  canFetchCachedServerTts,
   canUseServerTts,
+  getTtsCapReason,
+  getTtsCapTooltip,
+  getVoiceControlState,
   isAiLoopAllowed,
   isServerBudgetExhausted,
   isTtsBudgetExhausted,
@@ -145,6 +149,135 @@ describe("aiControlStore helpers", () => {
         budget: { ...healthyBudget, ttsHourly: 100 },
       }),
     ).toBe(false);
+    // Cached server clips remain readable even while new synthesis is capped.
+    expect(
+      canFetchCachedServerTts({
+        authMode: "free-tier",
+        serverTtsConfigured: true,
+      }),
+    ).toBe(true);
+    expect(
+      canFetchCachedServerTts({
+        authMode: "denied",
+        serverTtsConfigured: true,
+      }),
+    ).toBe(false);
+    expect(
+      canFetchCachedServerTts({
+        authMode: "free-tier",
+        serverTtsConfigured: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("distinguishes daily Neuron reserve, daily clip, and hourly clip voice caps with accurate tooltips", () => {
+    expect(getTtsCapReason(null)).toBeNull();
+    expect(getTtsCapReason(healthyBudget)).toBeNull();
+    expect(getTtsCapTooltip(healthyBudget)).toBeUndefined();
+
+    const hourlyCapped: AiBudgetTelemetry = {
+      ...healthyBudget,
+      ttsHourly: 100,
+    };
+    expect(getTtsCapReason(hourlyCapped)).toBe("hourly-clips");
+    expect(getTtsCapTooltip(hourlyCapped)).toContain("Hourly voice clip cap");
+    expect(getTtsCapTooltip(hourlyCapped)).toContain("100/100");
+    expect(getTtsCapTooltip(hourlyCapped)).not.toContain("00:00 UTC");
+
+    const dailyClipCapped: AiBudgetTelemetry = {
+      ...healthyBudget,
+      ttsHourly: 100,
+      ttsDaily: 200,
+    };
+    expect(getTtsCapReason(dailyClipCapped)).toBe("daily-clips");
+    expect(getTtsCapTooltip(dailyClipCapped)).toContain("Daily voice clip cap");
+    expect(getTtsCapTooltip(dailyClipCapped)).toContain("00:00 UTC");
+
+    const dailyNeuronCapped: AiBudgetTelemetry = {
+      ...healthyBudget,
+      aiNeuronsDaily: 7300,
+      ttsHourly: 100,
+      ttsDaily: 200,
+    };
+    expect(getTtsCapReason(dailyNeuronCapped)).toBe("daily-neurons");
+    expect(getTtsCapTooltip(dailyNeuronCapped)).toContain("Daily voice slice");
+    expect(getTtsCapTooltip(dailyNeuronCapped)).toContain("00:00 UTC");
+  });
+
+  it("keeps Voice On, Voice Cap, and Muted control state consistent across toggles", () => {
+    const cappedBudget: AiBudgetTelemetry = {
+      ...healthyBudget,
+      aiNeuronsDaily: 7300,
+    };
+
+    // Active uncapped voice -> Muted -> Voice On
+    const active = getVoiceControlState({
+      isSpeechMuted: false,
+      serverTtsConfigured: true,
+      budget: healthyBudget,
+    });
+    expect(active).toMatchObject({
+      mode: "on",
+      label: "Voice On",
+      ariaLabel: "Mute agent voices",
+      ariaPressed: true,
+      isCapped: false,
+      tooltip: undefined,
+    });
+
+    const mutedUncapped = getVoiceControlState({
+      isSpeechMuted: true,
+      serverTtsConfigured: true,
+      budget: healthyBudget,
+    });
+    expect(mutedUncapped).toMatchObject({
+      mode: "muted",
+      label: "Muted",
+      ariaLabel: "Unmute agent voices",
+      ariaPressed: false,
+      isCapped: false,
+    });
+
+    // Voice Cap -> Muted -> Voice Cap (never flips back to Voice On while capped)
+    const capped = getVoiceControlState({
+      isSpeechMuted: false,
+      serverTtsConfigured: true,
+      budget: cappedBudget,
+    });
+    expect(capped).toMatchObject({
+      mode: "capped",
+      label: "Voice Cap",
+      ariaLabel: "Mute agent voices",
+      ariaPressed: true,
+      isCapped: true,
+      capReason: "daily-neurons",
+    });
+    expect(capped.tooltip).toContain("00:00 UTC");
+
+    const mutedWhileCapped = getVoiceControlState({
+      isSpeechMuted: true,
+      serverTtsConfigured: true,
+      budget: cappedBudget,
+    });
+    expect(mutedWhileCapped).toMatchObject({
+      mode: "muted",
+      label: "Muted",
+      ariaLabel: "Unmute agent voices",
+      ariaPressed: false,
+      isCapped: true,
+      capReason: "daily-neurons",
+    });
+    expect(mutedWhileCapped.tooltip).toContain("Agent voices muted");
+    expect(mutedWhileCapped.tooltip).toContain("Daily voice slice");
+
+    // Offline preview (serverTtsConfigured: false) stays Voice On even if budget looks full.
+    expect(
+      getVoiceControlState({
+        isSpeechMuted: false,
+        serverTtsConfigured: false,
+        budget: cappedBudget,
+      }).label,
+    ).toBe("Voice On");
   });
 
   it("auto-pauses after IDLE_PAUSE_MS and wakes on activity", () => {

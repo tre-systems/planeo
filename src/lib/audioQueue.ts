@@ -236,6 +236,7 @@ export class AudioPlaybackQueue {
   private readonly adapter: AudioPlayerAdapter;
   private readonly maxClipMs: number;
   private readonly pending: QueuedAudioItem[] = [];
+  private readonly externalStopHandlers = new Set<() => void>();
   private active: QueuedAudioItem | null = null;
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private playbackSeq = 0;
@@ -253,6 +254,25 @@ export class AudioPlaybackQueue {
       clearTimeout(this.activeTimer);
       this.activeTimer = null;
     }
+  }
+
+  private cancelExternalSpeech(): void {
+    for (const stop of [...this.externalStopHandlers]) {
+      try {
+        stop();
+      } catch {
+        // Ignore external speech teardown failures.
+      }
+    }
+  }
+
+  // Register a cancel hook for out-of-band speech (e.g., Web Speech fallback)
+  // so mute actions and queued Aura-1 clips never overlap with local speech.
+  registerExternalStop(stop: () => void): () => void {
+    this.externalStopHandlers.add(stop);
+    return () => {
+      this.externalStopHandlers.delete(stop);
+    };
   }
 
   unlock(): void {
@@ -319,6 +339,7 @@ export class AudioPlaybackQueue {
     this.active = null;
     const prevPending = this.pending.splice(0, this.pending.length);
     this.adapter.stop();
+    this.cancelExternalSpeech();
     prevActive?.onCancelled?.();
     for (const item of prevPending) {
       item.onCancelled?.();
@@ -338,6 +359,7 @@ export class AudioPlaybackQueue {
     const next = this.pending.shift();
     if (!next) return;
 
+    this.cancelExternalSpeech();
     this.active = next;
     const seq = ++this.playbackSeq;
 

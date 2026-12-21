@@ -1,17 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { isAIAgentId, senderDisplayName } from "@/domain/aiAgent";
 import type { Message } from "@/domain/message";
 import { fetchAgentSpeechBlob, fetchAiStatus } from "@/lib/aiClient";
 import { audioQueue } from "@/lib/audioQueue";
+import {
+  getSpeechButtonPresentation,
+  resolveAutoSpeechPlan,
+  resolveManualSpeechPlan,
+  startVerifiedBrowserSpeech,
+  type BrowserSpeechHandle,
+  type SpeechOrigin,
+  type SpeechStatus,
+} from "@/lib/chatSpeech";
 import { log } from "@/lib/log";
-import { canUseServerTts, useAiControlStore } from "@/stores/aiControlStore";
+import {
+  canFetchCachedServerTts,
+  canUseServerTts,
+  getTtsCapTooltip,
+  isTtsBudgetExhausted,
+  useAiControlStore,
+} from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
 
 const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
-
-type SpeechStatus =
-  "idle" | "synthesizing" | "playing" | "blocked" | "played" | "error";
 
 interface ChatMessageProps {
   message: Message;
@@ -52,23 +65,54 @@ export const ChatMessage = ({
   startedAt,
 }: ChatMessageProps) => {
   const objectUrlRef = useRef<string | null>(null);
-  const usingBrowserSpeechRef = useRef(false);
+  const browserSpeechHandleRef = useRef<BrowserSpeechHandle | null>(null);
+  const unregisterExternalStopRef = useRef<(() => void) | null>(null);
+  const serverCacheMissedRef = useRef(false);
   const didAutoAttemptRef = useRef(false);
   const silentCaptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
   const mountedRef = useRef(true);
+
   const isSpeechMuted = useCommunicationStore((s) => s.isSpeechMuted);
   const liveReceivedAt = useCommunicationStore(
     (s) => s.liveReceivedAt[message.id],
   );
-  const statusLoaded = useAiControlStore((s) => s.statusLoaded);
+  const { statusLoaded, serverTtsConfigured, budget } = useAiControlStore(
+    useShallow((s) => ({
+      statusLoaded: s.statusLoaded,
+      serverTtsConfigured: s.serverTtsConfigured,
+      budget: s.budget,
+    })),
+  );
+  const isTtsCapped = serverTtsConfigured && isTtsBudgetExhausted(budget);
+  const capTooltip = isTtsCapped ? getTtsCapTooltip(budget) : undefined;
+
   const isMyMessage = message.userId === currentUserId;
   const isAgent = isAIAgentId(message.userId);
   const canSpeak = ttsEnabled && !isMyMessage && !message.text.startsWith("/");
 
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>("idle");
+  const [speechOrigin, setSpeechOrigin] = useState<SpeechOrigin>(null);
   const speakerName = senderDisplayName(message);
+
+  const clearBrowserSpeech = useCallback(() => {
+    unregisterExternalStopRef.current?.();
+    unregisterExternalStopRef.current = null;
+    if (browserSpeechHandleRef.current) {
+      browserSpeechHandleRef.current.cancel();
+      browserSpeechHandleRef.current = null;
+      if (mountedRef.current) {
+        setSpeechStatus((prev) =>
+          prev === "playing"
+            ? "played"
+            : prev === "synthesizing"
+              ? "idle"
+              : prev,
+        );
+      }
+    }
+  }, []);
 
   const showSilentCaption = useCallback(() => {
     if (silentCaptionTimerRef.current) {
@@ -93,52 +137,95 @@ export const ChatMessage = ({
       clearTimeout(silentCaptionTimerRef.current);
       silentCaptionTimerRef.current = null;
     }
-    if (usingBrowserSpeechRef.current && supportsBrowserSpeech()) {
-      window.speechSynthesis.cancel();
-      usingBrowserSpeechRef.current = false;
-    }
+    clearBrowserSpeech();
     useCommunicationStore.getState().clearActiveSpeech(message.id);
-  }, [message.id]);
+  }, [clearBrowserSpeech, message.id]);
 
-  const playBrowserFallback = useCallback((): boolean => {
-    if (!supportsBrowserSpeech()) return false;
-    audioQueue.stopAll();
-    const utterance = new SpeechSynthesisUtterance(message.text);
-    utterance.pitch = speakerPitch(message.userId);
-    utterance.rate = 1.0;
-    usingBrowserSpeechRef.current = true;
+  // Verified local Web Speech fallback: waits for `onstart` before claiming
+  // active playback, ignores our own cancel errors, and falls back to `capped`
+  // (for capped agent lines) or `error` if the browser never actually speaks.
+  const playBrowserFallback = useCallback(
+    (fallbackFailureStatus: "capped" | "error") => {
+      if (!supportsBrowserSpeech()) {
+        setSpeechOrigin(null);
+        setSpeechStatus(fallbackFailureStatus);
+        return;
+      }
 
-    utterance.onstart = () => {
-      if (!mountedRef.current) return;
-      setSpeechStatus("playing");
-      useCommunicationStore.getState().setActiveSpeech({
-        messageId: message.id,
-        speakerId: message.userId,
-        speakerName,
+      audioQueue.stopAll();
+      clearBrowserSpeech();
+      setSpeechOrigin("browser");
+      setSpeechStatus("synthesizing");
+
+      const handle = startVerifiedBrowserSpeech({
         text: message.text,
-        audible: true,
+        pitch: speakerPitch(message.userId),
+        rate: 1.0,
+        synthesis: window.speechSynthesis,
+        createUtterance: (text) => new SpeechSynthesisUtterance(text),
+        onStart: () => {
+          if (!mountedRef.current) return;
+          if (silentCaptionTimerRef.current) {
+            clearTimeout(silentCaptionTimerRef.current);
+            silentCaptionTimerRef.current = null;
+          }
+          setSpeechOrigin("browser");
+          setSpeechStatus("playing");
+          useCommunicationStore.getState().setActiveSpeech({
+            messageId: message.id,
+            speakerId: message.userId,
+            speakerName,
+            text: message.text,
+            audible: true,
+          });
+        },
+        onEnd: () => {
+          unregisterExternalStopRef.current?.();
+          unregisterExternalStopRef.current = null;
+          browserSpeechHandleRef.current = null;
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
+          if (mountedRef.current) {
+            setSpeechOrigin("browser");
+            setSpeechStatus("played");
+          }
+        },
+        onBlocked: () => {
+          unregisterExternalStopRef.current?.();
+          unregisterExternalStopRef.current = null;
+          browserSpeechHandleRef.current = null;
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
+          if (mountedRef.current) {
+            setSpeechStatus("blocked");
+          }
+        },
+        onUnavailable: () => {
+          unregisterExternalStopRef.current?.();
+          unregisterExternalStopRef.current = null;
+          browserSpeechHandleRef.current = null;
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
+          if (mountedRef.current) {
+            setSpeechOrigin(null);
+            setSpeechStatus(fallbackFailureStatus);
+          }
+        },
       });
-    };
-    utterance.onend = () => {
-      usingBrowserSpeechRef.current = false;
-      useCommunicationStore.getState().clearActiveSpeech(message.id);
-      if (mountedRef.current) setSpeechStatus("played");
-    };
-    utterance.onerror = () => {
-      usingBrowserSpeechRef.current = false;
-      useCommunicationStore.getState().clearActiveSpeech(message.id);
-      if (mountedRef.current) setSpeechStatus("blocked");
-    };
 
-    try {
-      window.speechSynthesis.speak(utterance);
-      setSpeechStatus("playing");
-      return true;
-    } catch {
-      usingBrowserSpeechRef.current = false;
-      return false;
-    }
-  }, [message.id, message.text, message.userId, speakerName]);
+      browserSpeechHandleRef.current = handle;
+      unregisterExternalStopRef.current = audioQueue.registerExternalStop(
+        () => {
+          handle.cancel();
+          browserSpeechHandleRef.current = null;
+          unregisterExternalStopRef.current?.();
+          unregisterExternalStopRef.current = null;
+          useCommunicationStore.getState().clearActiveSpeech(message.id);
+          if (mountedRef.current) {
+            setSpeechStatus((prev) => (prev === "playing" ? "played" : "idle"));
+          }
+        },
+      );
+    },
+    [clearBrowserSpeech, message.id, message.text, message.userId, speakerName],
+  );
 
   const playQueuedSrc = useCallback(
     (src: string, immediate: boolean) => {
@@ -158,11 +245,17 @@ export const ChatMessage = ({
             text: message.text,
             audible: true,
           });
-          if (mountedRef.current) setSpeechStatus("playing");
+          if (mountedRef.current) {
+            setSpeechOrigin("server");
+            setSpeechStatus("playing");
+          }
         },
         onEnd: () => {
           useCommunicationStore.getState().clearActiveSpeech(message.id);
-          if (mountedRef.current) setSpeechStatus("played");
+          if (mountedRef.current) {
+            setSpeechOrigin("server");
+            setSpeechStatus("played");
+          }
         },
         onBlocked: () => {
           showSilentCaption();
@@ -190,47 +283,68 @@ export const ChatMessage = ({
 
   const synthesizeAndPlay = useCallback(
     async (isManual: boolean) => {
-      if (objectUrlRef.current) {
-        playQueuedSrc(objectUrlRef.current, isManual);
-        return;
-      }
+      const aiState = useAiControlStore.getState();
+      const serverTtsAllowed = canUseServerTts(aiState);
+      const cappedNow =
+        aiState.serverTtsConfigured && isTtsBudgetExhausted(aiState.budget);
 
-      // Only AI agents (Orion & Nova) use shared server Workers AI Aura-1
-      // audio (generated once globally in EventHub for all clients). Human
-      // visitor messages stay text-only unless clicked, using browser speech.
-      if (!isAgent) {
-        if (isManual) {
-          if (!playBrowserFallback()) setSpeechStatus("error");
-        }
-        return;
-      }
-
-      const serverTtsAllowed = canUseServerTts(useAiControlStore.getState());
-      if (!serverTtsAllowed) {
-        if (isManual) {
-          if (!playBrowserFallback()) setSpeechStatus("error");
-        } else {
+      if (!isManual) {
+        const autoPlan = resolveAutoSpeechPlan({
+          isAgent,
+          isSpeechMuted: useCommunicationStore.getState().isSpeechMuted,
+          canUseServer: serverTtsAllowed,
+        });
+        if (autoPlan === "skip") return;
+        if (autoPlan === "silent-caption") {
           showSilentCaption();
           setSpeechStatus("idle");
+          return;
         }
-        return;
+      } else {
+        const manualPlan = resolveManualSpeechPlan({
+          hasCachedObjectUrl: objectUrlRef.current !== null,
+          isAgent,
+          canUseServer: serverTtsAllowed,
+          canCheckServerCache: canFetchCachedServerTts(aiState),
+          serverCacheAlreadyMissed: serverCacheMissedRef.current,
+        });
+        if (manualPlan === "replay-object-url" && objectUrlRef.current) {
+          playQueuedSrc(objectUrlRef.current, true);
+          return;
+        }
+        if (manualPlan === "browser-fallback") {
+          playBrowserFallback(isAgent && cappedNow ? "capped" : "error");
+          return;
+        }
       }
 
+      const cachedOnly = isManual && !serverTtsAllowed;
       setSpeechStatus("synthesizing");
       try {
-        const result = await fetchAgentSpeechBlob(message.id);
+        const result = await fetchAgentSpeechBlob(
+          message.id,
+          cachedOnly ? { cachedOnly: true } : undefined,
+        );
         if (!mountedRef.current) return;
 
         if (!result.ok) {
           log.warn("chat-tts", "Shared agent audio unavailable", {
             messageId: message.id,
             reason: result.reason,
+            cachedOnly,
           });
-          if (result.reason === "rate-limited") {
+          if (cachedOnly) {
+            serverCacheMissedRef.current = true;
+          }
+          if (result.reason === "rate-limited" && !cappedNow) {
             void fetchAiStatus();
           }
           if (isManual) {
-            if (!playBrowserFallback()) setSpeechStatus("error");
+            const failureStatus: "capped" | "error" =
+              result.reason === "rate-limited" || cappedNow
+                ? "capped"
+                : "error";
+            playBrowserFallback(failureStatus);
           } else {
             // Stay quietly idle on automatic playback if daily free cap is
             // reached or offline locally, while still showing a live caption.
@@ -246,8 +360,10 @@ export const ChatMessage = ({
           return;
         }
 
+        serverCacheMissedRef.current = false;
         const url = URL.createObjectURL(result.value.blob);
         objectUrlRef.current = url;
+        setSpeechOrigin("server");
         playQueuedSrc(url, isManual);
       } catch (error) {
         if (mountedRef.current) {
@@ -255,7 +371,7 @@ export const ChatMessage = ({
             error: String(error),
           });
           if (isManual) {
-            if (!playBrowserFallback()) setSpeechStatus("error");
+            playBrowserFallback(cappedNow ? "capped" : "error");
           } else {
             showSilentCaption();
             setSpeechStatus("idle");
@@ -271,6 +387,15 @@ export const ChatMessage = ({
       showSilentCaption,
     ],
   );
+
+  // If the server voice cap clears (e.g. rolling hour or 00:00 UTC reset),
+  // allow this message to fetch neural audio again instead of staying capped.
+  useEffect(() => {
+    if (!isTtsCapped) {
+      serverCacheMissedRef.current = false;
+      setSpeechStatus((prev) => (prev === "capped" ? "idle" : prev));
+    }
+  }, [isTtsCapped]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -293,8 +418,8 @@ export const ChatMessage = ({
 
   // Auto-play live AI agent messages by default once the user has clicked Start
   // and AI status has loaded. Uses local receipt timestamps so client-vs-server
-  // clock skew can never silence live agent voices; muted sessions still flash
-  // a live caption + speaking halo for newly arriving agent lines.
+  // clock skew can never silence live agent voices; muted or capped sessions
+  // still flash a live caption + speaking halo for newly arriving agent lines.
   useEffect(() => {
     if (
       !canSpeak ||
@@ -346,18 +471,14 @@ export const ChatMessage = ({
           ? "chat-sender chat-sender--agent"
           : "chat-sender";
 
-  const speechLabel =
-    speechStatus === "synthesizing"
-      ? `Loading voice for ${speakerName}`
-      : speechStatus === "playing"
-        ? `Stop voice from ${speakerName}`
-        : speechStatus === "blocked"
-          ? `Play blocked voice from ${speakerName}`
-          : speechStatus === "error"
-            ? `Retry voice from ${speakerName}`
-            : speechStatus === "played"
-              ? `Replay voice from ${speakerName}`
-              : `Play voice from ${speakerName}`;
+  const button = getSpeechButtonPresentation({
+    speechStatus,
+    speechOrigin,
+    speakerName,
+    isAgent,
+    isTtsCapped,
+    capTooltip,
+  });
 
   return (
     <article className={`chat-msg${isMyMessage ? " chat-msg--self" : ""}`}>
@@ -374,39 +495,24 @@ export const ChatMessage = ({
         {canSpeak && (
           <button
             type="button"
-            className={`speech-btn${
-              speechStatus === "playing"
-                ? " speech-btn--playing"
-                : speechStatus === "blocked"
-                  ? " speech-btn--blocked"
-                  : speechStatus === "error"
-                    ? " speech-btn--error"
-                    : ""
-            }`}
-            aria-label={speechLabel}
-            disabled={speechStatus === "synthesizing"}
+            className={`speech-btn${button.modifierClass}`}
+            aria-label={button.ariaLabel}
+            aria-description={button.title}
+            title={button.title}
+            disabled={button.disabled}
             onClick={handleSpeechClick}
           >
-            {speechStatus === "synthesizing" && (
-              <>
-                <span className="speech-spinner" aria-hidden="true" />
-                <span>Voice</span>
-              </>
+            {button.showSpinner && (
+              <span className="speech-spinner" aria-hidden="true" />
             )}
-            {speechStatus === "playing" && (
-              <>
-                <span className="speech-bars" aria-hidden="true">
-                  <span className="speech-bar" />
-                  <span className="speech-bar" />
-                  <span className="speech-bar" />
-                </span>
-                <span>Stop</span>
-              </>
+            {button.showBars && (
+              <span className="speech-bars" aria-hidden="true">
+                <span className="speech-bar" />
+                <span className="speech-bar" />
+                <span className="speech-bar" />
+              </span>
             )}
-            {speechStatus === "blocked" && <span>▶ Play</span>}
-            {speechStatus === "played" && <span>↻ Replay</span>}
-            {speechStatus === "error" && <span>Voice off</span>}
-            {speechStatus === "idle" && <span>▶ Voice</span>}
+            <span>{button.text}</span>
           </button>
         )}
       </div>

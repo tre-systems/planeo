@@ -181,4 +181,28 @@ describe("AudioPlaybackQueue", () => {
     fake.finishCurrent();
     expect(queue.getActiveSpeakerId()).toBeNull();
   });
+
+  it("cancels registered external speech hooks on stopAll, playNow, and queued playback", async () => {
+    const fake = createFakeAdapter();
+    const queue = new AudioPlaybackQueue(fake.adapter);
+    const stopExternal = vi.fn();
+    const unregister = queue.registerExternalStop(stopExternal);
+
+    queue.stopAll();
+    expect(stopExternal).toHaveBeenCalledTimes(1);
+
+    queue.enqueue({ id: "m1", src: "blob:m1" });
+    await Promise.resolve();
+    expect(stopExternal).toHaveBeenCalledTimes(2);
+
+    queue.playNow({ id: "m2", src: "blob:m2" });
+    await Promise.resolve();
+    // playNow calls stopAll + pump, both clearing external speech cleanly.
+    expect(stopExternal.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    const callsBeforeUnregister = stopExternal.mock.calls.length;
+    unregister();
+    queue.stopAll();
+    expect(stopExternal).toHaveBeenCalledTimes(callsBeforeUnregister);
+  });
 });

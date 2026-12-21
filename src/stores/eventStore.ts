@@ -437,9 +437,18 @@ export const useEventStore = create<EventStoreState & EventStoreActions>()(
             }
             if (data.agents && data.agents.length > 0) {
               setAIAgents(data.agents);
+              const prevAgents = get().agents;
+              const rosterUnchanged =
+                prevAgents.length === data.agents.length &&
+                prevAgents.every((prev, i) => {
+                  const next = data.agents![i];
+                  return (
+                    prev.id === next.id && prev.displayName === next.displayName
+                  );
+                });
               set({
                 hostId: data.hostId,
-                agents: data.agents,
+                ...(rosterUnchanged ? {} : { agents: data.agents }),
                 hasReceivedInitialHost: true,
               });
             } else {

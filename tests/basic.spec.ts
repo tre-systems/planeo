@@ -104,3 +104,154 @@ test("has title and receives initial event data", async ({ page, request }) => {
   );
   expect(received).toBe(true);
 });
+
+test("keeps Voice Cap / Muted state synced across HUD and Chat and avoids misleading Replay on capped clips", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /Click to Start/i }).click();
+  await expect(page.locator("canvas")).toBeVisible({ timeout: 20_000 });
+
+  // Open Shared Chat so both bottom status bar and chat header voice buttons
+  // are visible simultaneously.
+  await page.getByRole("button", { name: /Open chat/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Shared Chat" }),
+  ).toBeVisible();
+
+  const statusVoiceBtn = page.locator(".status-bar button", {
+    hasText: /Voice On|Voice Cap|Muted/,
+  });
+  const chatVoiceBtn = page.locator(".chat-header-actions button", {
+    hasText: /Voice On|Voice Cap|Muted/,
+  });
+
+  // Simulate daily Neuron voice reserve ceiling reached (7,300 of 8,500).
+  await page.evaluate(() => {
+    window.__aiControlStore?.setState({
+      statusLoaded: true,
+      authMode: "free-tier",
+      serverAiConfigured: true,
+      serverTtsConfigured: true,
+      budget: {
+        aiHourly: 12,
+        aiHourlyLimit: 200,
+        aiDaily: 50,
+        aiDailyLimit: 400,
+        aiNeuronsDaily: 7300,
+        aiNeuronsDailyLimit: 8500,
+        ttsHourly: 10,
+        ttsHourlyLimit: 100,
+        ttsDaily: 40,
+        ttsDailyLimit: 200,
+      },
+    });
+  });
+
+  await expect(statusVoiceBtn).toHaveText("Voice Cap");
+  await expect(chatVoiceBtn).toHaveText("Voice Cap");
+  await expect(statusVoiceBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(chatVoiceBtn).toHaveAttribute("aria-pressed", "true");
+  const dailyTitle = await statusVoiceBtn.getAttribute("title");
+  expect(dailyTitle).toContain("Daily voice slice");
+  expect(dailyTitle).toContain("00:00 UTC");
+  await expect(chatVoiceBtn).toHaveAttribute("title", dailyTitle!);
+
+  // Toggle Voice Cap -> Muted -> back: both buttons must return to Voice Cap.
+  await statusVoiceBtn.click();
+  await expect(statusVoiceBtn).toHaveText("Muted");
+  await expect(chatVoiceBtn).toHaveText("Muted");
+  await expect(statusVoiceBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(chatVoiceBtn).toHaveAttribute("aria-pressed", "false");
+
+  await chatVoiceBtn.click();
+  await expect(statusVoiceBtn).toHaveText("Voice Cap");
+  await expect(chatVoiceBtn).toHaveText("Voice Cap");
+  await expect(statusVoiceBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(chatVoiceBtn).toHaveAttribute("aria-pressed", "true");
+
+  // Switching to hourly clip cap updates both tooltips cleanly.
+  await page.evaluate(() => {
+    const prev = window.__aiControlStore?.getState().budget;
+    if (!prev) return;
+    window.__aiControlStore?.setState({
+      budget: {
+        ...prev,
+        aiNeuronsDaily: 500,
+        ttsHourly: 100,
+        ttsDaily: 100,
+      },
+    });
+  });
+  const hourlyTitle = await statusVoiceBtn.getAttribute("title");
+  expect(hourlyTitle).toContain("Hourly voice clip cap");
+  expect(hourlyTitle).not.toContain("00:00 UTC");
+  await expect(chatVoiceBtn).toHaveAttribute("title", hourlyTitle!);
+
+  // Stub browser speechSynthesis to simulate a silent no-op (fires onend
+  // without onstart) and post an uncached AI message. Clicking ▶ Voice must
+  // probe `/api/tts/:id?cachedOnly=1` (returning 429) and transition honestly
+  // to `Voice cap` rather than falsely claiming `↻ Replay`.
+  await page.evaluate(() => {
+    const fakeSynth = {
+      cancel: () => {},
+      speak: (utterance: SpeechSynthesisUtterance) => {
+        setTimeout(() => utterance.onend?.(new Event("end") as never), 20);
+      },
+    };
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: fakeSynth,
+    });
+  });
+
+  const msgId = crypto.randomUUID();
+  const text = `Voice cap check ${Date.now()}`;
+  const ttsRequests: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes(`/api/tts/${msgId}`)) {
+      ttsRequests.push(req.url());
+    }
+  });
+
+  const postRes = await request.post("/api/events", {
+    data: {
+      type: "chatMessage",
+      id: msgId,
+      userId: "ai-agent-1",
+      name: "Orion",
+      text,
+      timestamp: Date.now(),
+    },
+  });
+  expect(postRes.ok()).toBeTruthy();
+
+  const messageCard = page.locator("article.chat-msg", { hasText: text });
+  await expect(messageCard).toBeVisible({ timeout: 10_000 });
+  const speechBtn = messageCard.locator("button.speech-btn");
+  await expect(speechBtn).toHaveText("▶ Voice");
+
+  await speechBtn.click();
+  await expect(speechBtn).toHaveText("Voice cap", { timeout: 5_000 });
+  expect(ttsRequests.some((url) => url.includes("cachedOnly=1"))).toBe(true);
+
+  // When browser speechSynthesis genuinely starts and completes on a capped
+  // message, the button honestly renders `↻ Local` instead of `↻ Replay`.
+  await page.evaluate(() => {
+    const workingSynth = {
+      cancel: () => {},
+      speak: (utterance: SpeechSynthesisUtterance) => {
+        setTimeout(() => utterance.onstart?.(new Event("start") as never), 20);
+        setTimeout(() => utterance.onend?.(new Event("end") as never), 60);
+      },
+    };
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: workingSynth,
+    });
+  });
+
+  await speechBtn.click();
+  await expect(speechBtn).toHaveText("↻ Local", { timeout: 5_000 });
+});

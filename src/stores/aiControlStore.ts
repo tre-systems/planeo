@@ -98,22 +98,15 @@ export const isAiLoopAllowed = (
   return false;
 };
 
-export const isTtsBudgetExhausted = (
+export type TtsCapReason =
+  "daily-neurons" | "daily-clips" | "hourly-clips" | null;
+
+// Precedence favors daily caps (which last until 00:00 UTC) over the rolling
+// hourly clip window so HUD tooltips always reflect the binding reset clock.
+export const getTtsCapReason = (
   budget: AiBudgetTelemetry | null,
-): boolean => {
-  if (!budget) return false;
-  if (
-    (budget.ttsHourlyLimit ?? 0) > 0 &&
-    (budget.ttsHourly ?? 0) >= (budget.ttsHourlyLimit ?? 0)
-  ) {
-    return true;
-  }
-  if (
-    (budget.ttsDailyLimit ?? 0) > 0 &&
-    (budget.ttsDaily ?? 0) >= (budget.ttsDailyLimit ?? 0)
-  ) {
-    return true;
-  }
+): TtsCapReason => {
+  if (!budget) return null;
   const neuronLimit = budget.aiNeuronsDailyLimit ?? 0;
   if (neuronLimit > 0) {
     const ttsCeiling = Math.max(0, neuronLimit - TTS_AI_NEURON_RESERVE);
@@ -121,10 +114,102 @@ export const isTtsBudgetExhausted = (
       (budget.aiNeuronsDaily ?? 0) + MIN_TTS_RESERVATION_NEURONS >
       ttsCeiling
     ) {
-      return true;
+      return "daily-neurons";
     }
   }
-  return false;
+  if (
+    (budget.ttsDailyLimit ?? 0) > 0 &&
+    (budget.ttsDaily ?? 0) >= (budget.ttsDailyLimit ?? 0)
+  ) {
+    return "daily-clips";
+  }
+  if (
+    (budget.ttsHourlyLimit ?? 0) > 0 &&
+    (budget.ttsHourly ?? 0) >= (budget.ttsHourlyLimit ?? 0)
+  ) {
+    return "hourly-clips";
+  }
+  return null;
+};
+
+export const isTtsBudgetExhausted = (
+  budget: AiBudgetTelemetry | null,
+): boolean => getTtsCapReason(budget) !== null;
+
+export const getTtsCapTooltip = (
+  budget: AiBudgetTelemetry | null,
+): string | undefined => {
+  const reason = getTtsCapReason(budget);
+  if (!reason || !budget) return undefined;
+  if (reason === "daily-neurons") {
+    return `Daily voice slice reached — live captions stay active until 00:00 UTC (${TTS_AI_NEURON_RESERVE.toLocaleString()} Neurons reserved for Gemma 4)`;
+  }
+  if (reason === "daily-clips") {
+    return `Daily voice clip cap reached (${budget.ttsDaily}/${budget.ttsDailyLimit}) — live captions stay active until 00:00 UTC`;
+  }
+  return `Hourly voice clip cap reached (${budget.ttsHourly}/${budget.ttsHourlyLimit}) — resumes automatically as the rolling hour clears`;
+};
+
+export type VoiceControlMode = "on" | "capped" | "muted";
+
+export interface VoiceControlState {
+  mode: VoiceControlMode;
+  label: "Voice On" | "Voice Cap" | "Muted";
+  ariaLabel: "Mute agent voices" | "Unmute agent voices";
+  ariaPressed: boolean;
+  isCapped: boolean;
+  capReason: TtsCapReason;
+  tooltip: string | undefined;
+}
+
+// Single source of truth shared by WorldStatusBar and ChatWindow so both voice
+// toggle buttons always stay aligned on mode, label, ARIA state, and tooltip.
+export const getVoiceControlState = (state: {
+  isSpeechMuted: boolean;
+  serverTtsConfigured: boolean;
+  budget: AiBudgetTelemetry | null;
+}): VoiceControlState => {
+  const capReason = state.serverTtsConfigured
+    ? getTtsCapReason(state.budget)
+    : null;
+  const isCapped = capReason !== null;
+  const capTooltip = isCapped ? getTtsCapTooltip(state.budget) : undefined;
+
+  if (state.isSpeechMuted) {
+    return {
+      mode: "muted",
+      label: "Muted",
+      ariaLabel: "Unmute agent voices",
+      ariaPressed: false,
+      isCapped,
+      capReason,
+      tooltip: capTooltip
+        ? `Agent voices muted — ${capTooltip}`
+        : "Agent voices muted — click to unmute",
+    };
+  }
+
+  if (isCapped) {
+    return {
+      mode: "capped",
+      label: "Voice Cap",
+      ariaLabel: "Mute agent voices",
+      ariaPressed: true,
+      isCapped: true,
+      capReason,
+      tooltip: capTooltip,
+    };
+  }
+
+  return {
+    mode: "on",
+    label: "Voice On",
+    ariaLabel: "Mute agent voices",
+    ariaPressed: true,
+    isCapped: false,
+    capReason: null,
+    tooltip: undefined,
+  };
 };
 
 // Shared Workers AI Deepgram Aura-1 speech is enabled by default whenever the
@@ -137,6 +222,12 @@ export const canUseServerTts = (
   state.serverTtsConfigured &&
   state.authMode !== "denied" &&
   !isTtsBudgetExhausted(state.budget ?? null);
+
+// Even after the daily/hourly synthesis cap is reached, already-synthesized
+// clips cached in Cloudflare Edge Cache or DO SQLite can still play at 0 Neurons.
+export const canFetchCachedServerTts = (
+  state: Pick<AiControlState, "authMode" | "serverTtsConfigured">,
+): boolean => state.serverTtsConfigured && state.authMode !== "denied";
 
 export const useAiControlStore = create<AiControlState & AiControlActions>()(
   (set, get) => ({

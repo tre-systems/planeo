@@ -67,9 +67,6 @@ export const useAiChat = (myId: string) => {
 
       const timer = setTimeout(async () => {
         timersRef.current.delete(timer);
-        if (timersRef.current.size === 0) {
-          scheduledForMessageId.current = null;
-        }
         if (
           inFlightAgentsRef.current.has(agentId) ||
           !isAiLoopAllowed(useAiControlStore.getState())

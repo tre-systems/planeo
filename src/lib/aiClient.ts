@@ -113,12 +113,17 @@ export const generateAiChatMessage = (
 
 export const fetchAgentSpeechBlob = async (
   messageId: string,
+  options?: { cachedOnly?: boolean },
 ): Promise<ActionResult<{ blob: Blob; voice: string }>> => {
   try {
-    const response = await fetch(`/api/tts/${encodeURIComponent(messageId)}`, {
-      method: "GET",
-      headers: buildAuthHeaders(),
-    });
+    const query = options?.cachedOnly ? "?cachedOnly=1" : "";
+    const response = await fetch(
+      `/api/tts/${encodeURIComponent(messageId)}${query}`,
+      {
+        method: "GET",
+        headers: buildAuthHeaders(),
+      },
+    );
     if (!response.ok) {
       if (response.status === 401) return { ok: false, reason: "unauthorized" };
       if (response.status === 429) return { ok: false, reason: "rate-limited" };

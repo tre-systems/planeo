@@ -5,6 +5,7 @@ import { WIRE_FORMAT_VERSION } from "@/domain/common";
 import { type ChatMessageEventType } from "@/domain/event";
 import { audioQueue } from "@/lib/audioQueue";
 import {
+  getVoiceControlState,
   isServerBudgetExhausted,
   useAiControlStore,
 } from "@/stores/aiControlStore";
@@ -41,16 +42,23 @@ export const ChatWindow = ({
   const addMessage = useCommunicationStore((s) => s.addMessage);
   const sendChatMessage = useEventStore((s) => s.sendChatMessage);
   const isConnected = useEventStore((s) => s.isConnected);
-  const { authMode, serverAiConfigured, budget } = useAiControlStore(
-    useShallow((s) => ({
-      authMode: s.authMode,
-      serverAiConfigured: s.serverAiConfigured,
-      budget: s.budget,
-    })),
-  );
+  const { authMode, serverAiConfigured, serverTtsConfigured, budget } =
+    useAiControlStore(
+      useShallow((s) => ({
+        authMode: s.authMode,
+        serverAiConfigured: s.serverAiConfigured,
+        serverTtsConfigured: s.serverTtsConfigured,
+        budget: s.budget,
+      })),
+    );
   const budgetExhausted = isServerBudgetExhausted(budget);
   const aiSleeping =
     budgetExhausted || authMode === "denied" || !serverAiConfigured;
+  const voice = getVoiceControlState({
+    isSpeechMuted,
+    serverTtsConfigured,
+    budget,
+  });
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -94,17 +102,33 @@ export const ChatWindow = ({
           {ttsEnabled && (
             <button
               type="button"
-              className={`icon-btn${isSpeechMuted ? " icon-btn--muted" : ""}`}
-              aria-pressed={isSpeechMuted}
-              aria-label={
-                isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
-              }
+              className={`icon-btn${
+                voice.mode === "on"
+                  ? " icon-btn--active"
+                  : voice.mode === "capped"
+                    ? " icon-btn--capped"
+                    : " icon-btn--muted"
+              }`}
+              aria-pressed={voice.ariaPressed}
+              aria-label={voice.ariaLabel}
+              aria-description={voice.tooltip}
+              title={voice.tooltip}
               onClick={() => {
                 if (!isSpeechMuted) audioQueue.stopAll();
                 toggleSpeechMuted();
               }}
             >
-              {isSpeechMuted ? "Muted" : "Voice On"}
+              <span
+                className={`status-dot${
+                  voice.mode === "on"
+                    ? " status-dot--live"
+                    : voice.mode === "muted"
+                      ? " status-dot--muted"
+                      : ""
+                }`}
+                aria-hidden="true"
+              />
+              <span>{voice.label}</span>
             </button>
           )}
           <button

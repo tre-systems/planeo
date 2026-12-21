@@ -433,6 +433,10 @@ body {
   box-shadow: 0 0 8px var(--accent);
 }
 
+.status-dot--muted {
+  background: var(--text-muted);
+}
+
 .status-role {
   color: var(--text-muted);
 }
@@ -465,6 +469,15 @@ body {
 
 .status-btn--active {
   border-color: var(--border-accent);
+}
+
+.status-btn--capped {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--accent-warn);
+}
+
+.status-btn--muted {
+  color: var(--text-muted);
 }
 
 .controls-pill {
@@ -763,6 +776,15 @@ body {
   border-color: var(--border-accent);
 }
 
+.icon-btn--active {
+  border-color: var(--border-accent);
+}
+
+.icon-btn--capped {
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--accent-warn);
+}
+
 .icon-btn--muted {
   color: var(--text-muted);
 }
@@ -882,6 +904,22 @@ body {
   border-color: var(--accent);
   background: var(--accent-dim);
   color: var(--accent);
+}
+
+.speech-btn--local {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--accent-orion);
+}
+
+.speech-btn--capped {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.12);
+  color: var(--accent-warn);
+}
+
+.speech-btn--capped-idle {
+  border-color: rgba(251, 191, 36, 0.32);
 }
 
 .speech-btn--blocked {

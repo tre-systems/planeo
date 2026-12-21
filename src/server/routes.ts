@@ -182,10 +182,16 @@ export const handleGetTtsAudio = async (
     }
   }
 
+  const cachedOnly =
+    new URL(request.url).searchParams.get("cachedOnly") === "1";
+
   const stub = env.EVENT_HUB.get(env.EVENT_HUB.idFromName("global"));
   let result;
   try {
-    result = await stub.getOrSynthesizeAgentAudio(messageId);
+    result = await stub.getOrSynthesizeAgentAudio(
+      messageId,
+      cachedOnly ? { cachedOnly: true } : undefined,
+    );
   } catch {
     return Response.json(
       { ok: false, reason: "unavailable" } satisfies ActionResult<never>,

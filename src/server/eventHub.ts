@@ -406,6 +406,7 @@ export class EventHub extends DurableObject<Env> {
   // present in `recentChat` are eligible (no arbitrary TTS proxy abuse).
   async getOrSynthesizeAgentAudio(
     messageId: string,
+    options?: { cachedOnly?: boolean },
   ): Promise<AgentAudioResult> {
     if (!messageId || messageId.length > 64) {
       return { ok: false, reason: "invalid-input" };
@@ -432,6 +433,12 @@ export class EventHub extends DurableObject<Env> {
     if (phraseHit) {
       this.rememberAudio(messageId, phraseHit, msg.text);
       return { ok: true, ...phraseHit, cached: true };
+    }
+
+    // When a client requests cache-only playback (e.g., manual replay while
+    // Voice Cap is active), never synthesize a new clip or spend Neurons.
+    if (options?.cachedOnly) {
+      return { ok: false, reason: "rate-limited" };
     }
 
     const existingFlight = this.inFlightAudio.get(messageId);

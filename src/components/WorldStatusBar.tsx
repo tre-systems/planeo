@@ -3,9 +3,9 @@ import { useShallow } from "zustand/react/shallow";
 import { isAIAgentId } from "@/domain/aiAgent";
 import { audioQueue } from "@/lib/audioQueue";
 import {
+  getVoiceControlState,
   isAiLoopAllowed,
   isServerBudgetExhausted,
-  isTtsBudgetExhausted,
   useAiControlStore,
 } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
@@ -54,7 +54,11 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
 
   const isHost = isConnected && hostId === myId;
   const budgetExhausted = isServerBudgetExhausted(budget);
-  const ttsCapped = serverTtsConfigured && isTtsBudgetExhausted(budget);
+  const voice = getVoiceControlState({
+    isSpeechMuted,
+    serverTtsConfigured,
+    budget,
+  });
   const canRunAi =
     (authMode === "owner" || authMode === "open" || authMode === "free-tier") &&
     serverAiConfigured &&
@@ -117,28 +121,33 @@ export const WorldStatusBar = ({ myId }: { myId: string }) => {
       {ttsEnabled && (
         <button
           type="button"
-          className={`status-btn${!isSpeechMuted && !ttsCapped ? " status-btn--active" : ""}`}
-          aria-pressed={!isSpeechMuted}
-          aria-label={
-            isSpeechMuted ? "Unmute agent voices" : "Mute agent voices"
-          }
-          title={
-            ttsCapped
-              ? "Daily voice slice reached — live captions stay active until 00:00 UTC"
-              : undefined
-          }
+          className={`status-btn${
+            voice.mode === "on"
+              ? " status-btn--active"
+              : voice.mode === "capped"
+                ? " status-btn--capped"
+                : " status-btn--muted"
+          }`}
+          aria-pressed={voice.ariaPressed}
+          aria-label={voice.ariaLabel}
+          aria-description={voice.tooltip}
+          title={voice.tooltip}
           onClick={() => {
             if (!isSpeechMuted) audioQueue.stopAll();
             toggleSpeechMuted();
           }}
         >
           <span
-            className={`status-dot${!isSpeechMuted && !ttsCapped ? " status-dot--live" : ""}`}
+            className={`status-dot${
+              voice.mode === "on"
+                ? " status-dot--live"
+                : voice.mode === "muted"
+                  ? " status-dot--muted"
+                  : ""
+            }`}
             aria-hidden="true"
           />
-          <span>
-            {isSpeechMuted ? "Muted" : ttsCapped ? "Voice Cap" : "Voice On"}
-          </span>
+          <span>{voice.label}</span>
         </button>
       )}
 

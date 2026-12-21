@@ -16,6 +16,7 @@ import {
 } from "@/lib/eyeAppearance";
 import {
   isServerBudgetExhausted,
+  isTtsBudgetExhausted,
   useAiControlStore,
 } from "@/stores/aiControlStore";
 import { useCommunicationStore } from "@/stores/communicationStore";
@@ -33,6 +34,9 @@ const HomePage = () => {
   const budgetExhausted = useAiControlStore((state) =>
     isServerBudgetExhausted(state.budget),
   );
+  const ttsCapped = useAiControlStore(
+    (state) => state.serverTtsConfigured && isTtsBudgetExhausted(state.budget),
+  );
 
   useAiChat(myId);
   useEyesDataSynchronizer(myId);
@@ -41,15 +45,15 @@ const HomePage = () => {
     void fetchAiStatus();
   }, []);
 
-  // When a rolling cap temporarily pauses free-tier AI, poll status every 60 s
-  // so agents automatically resume once the rolling window frees slots.
+  // When a rolling or UTC-daily cap pauses free-tier AI or voices, poll status
+  // every 60 s so the HUD and agents recover automatically once slots free up.
   useEffect(() => {
-    if (!statusLoaded || !budgetExhausted) return;
+    if (!statusLoaded || (!budgetExhausted && !ttsCapped)) return;
     const id = window.setInterval(() => {
       void fetchAiStatus();
     }, 60_000);
     return () => window.clearInterval(id);
-  }, [statusLoaded, budgetExhausted]);
+  }, [statusLoaded, budgetExhausted, ttsCapped]);
 
   // Retry priming browser audio on any user gesture if the initial Start
   // unlock was rejected (cheap no-op once unlocked).

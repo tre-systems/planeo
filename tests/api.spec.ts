@@ -433,6 +433,17 @@ test.describe("AI Cost Protection & Access Control", () => {
       reason: "unavailable",
     });
 
+    // Cache-only lookup while voice-capped refuses synthesis with 429 at $0 cost
+    // when no cached clip exists in Edge Cache or DO SQLite.
+    const cachedOnlyRes = await request.get(
+      `/api/tts/${agentMsgId}?cachedOnly=1`,
+    );
+    expect(cachedOnlyRes.status()).toBe(429);
+    expect(await cachedOnlyRes.json()).toEqual({
+      ok: false,
+      reason: "rate-limited",
+    });
+
     // Owner-only world gather endpoint rejects unauthenticated public callers.
     const gatherRes = await request.post("/api/world/gather");
     expect(gatherRes.status()).toBe(401);

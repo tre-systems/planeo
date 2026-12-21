@@ -1,5 +1,5 @@
 import { useThree } from "@react-three/fiber";
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useMemo, useRef, useCallback } from "react";
 import { PerspectiveCamera, WebGLRenderTarget } from "three";
 
 import type { AIAction, AgentSelfState } from "@/domain/aiAction";
@@ -28,21 +28,10 @@ import { useRawEyeEventStore } from "@/stores/rawEyeEventStore";
 import { buildSpatialRadarSummary } from "./agentSpatialContext";
 import { captureView } from "./aiAgentCapture";
 import { applyAgentAction } from "./aiAgentMovement";
+import { AiDecisionScheduler } from "./aiDecisionScheduler";
 
 const VISUAL_UPDATE_INTERVAL_MS = 100; // For smoother view updates (~10 FPS)
-// Per-turn spacing target across all active agents: 6 s between turns so 2
-// agents think every 12 s and 3 agents think every 18 s — keeping per-minute
-// free-tier Neuron burn constant as the roster grows.
-const PER_AGENT_PACE_STEP_MS = 6_000;
-const MIN_DECISION_INTERVAL_MS = 12_000;
-const INITIAL_DECISION_LEAD_MS = 2_500;
-// Extra wait after the server refuses a decision (unauthorized/over budget):
-// refusals are certain to repeat, so back off well past the normal cadence.
-const REFUSAL_BACKOFF_MS = 60_000;
 const MOVEMENT_DISTANCE_MULTIPLIER = 10;
-
-const getDecisionIntervalMs = (agentCount: number): number =>
-  Math.max(MIN_DECISION_INTERVAL_MS, agentCount * PER_AGENT_PACE_STEP_MS);
 
 // Host-only agent vision & decision controller. Returns a `tickAgents(now)`
 // callback driven by the single top-level SimulationTick loop instead of
@@ -62,20 +51,41 @@ export const useAIAgentController = (myId: string) => {
   const aiRenderTargetRefs = useRef<Record<string, WebGLRenderTarget>>({});
 
   const lastVisualUpdateTime = useRef<Record<string, number>>({});
-  const lastDecisionTime = useRef<Record<string, number>>({});
-  const decisionProcessingLock = useRef<Set<string>>(new Set());
+  const schedulerRef = useRef<AiDecisionScheduler>(new AiDecisionScheduler());
+  const hostEpochRef = useRef(0);
+  const wasHostRef = useRef(false);
 
   const isHostRef = useRef(isHost);
   isHostRef.current = isHost;
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
 
+  // Key the camera/render-target lifecycle on stable agent ids so routine
+  // `host` handoff/re-sync events with an unchanged roster never dispose and
+  // recreate GPU render targets mid-loop.
+  const agentIdsKey = useMemo(
+    () => agents.map((agent) => agent.id).join(","),
+    [agents],
+  );
+
   useEffect(() => {
+    hostEpochRef.current += 1;
     // Cameras and render targets are only used by the host's capture loop;
     // creating them on viewer clients would waste GPU memory. On host loss
-    // the cleanup below disposes them.
-    if (!isHost) return;
-    agents.forEach((agent, index) => {
+    // the cleanup below disposes them and invalidates any in-flight responses.
+    if (!isHost) {
+      wasHostRef.current = false;
+      schedulerRef.current.clear();
+      return;
+    }
+
+    const currentAgents = agentsRef.current;
+    const now = Date.now();
+    const controllableIds = currentAgents
+      .filter((agent) => agent.id !== myId)
+      .map((agent) => agent.id);
+
+    currentAgents.forEach((agent) => {
       if (!aiCameraRefs.current[agent.id]) {
         const cam = new PerspectiveCamera(
           75,
@@ -84,8 +94,8 @@ export const useAIAgentController = (myId: string) => {
           1000,
         );
         cam.position.y = EYE_Y_POSITION;
-        // Enable layer 1 so Orion & Nova see the Host's local avatar eyeball
-        // (hidden from the Host's own layer-0 first-person camera).
+        // Enable layer 1 so Orion, Nova & Vega see the Host's local avatar
+        // eyeball (hidden from the Host's own layer-0 first-person camera).
         cam.layers.enable(LOCAL_AVATAR_LAYER);
         aiCameraRefs.current[agent.id] = cam;
       }
@@ -94,28 +104,28 @@ export const useAIAgentController = (myId: string) => {
         target.texture.colorSpace = gl.outputColorSpace;
         aiRenderTargetRefs.current[agent.id] = target;
       }
-      // Stagger visual captures and LLM decisions evenly across agents so the
-      // first agent speaks quickly (~2.5 s) and subsequent turns alternate.
       if (!lastVisualUpdateTime.current[agent.id]) {
         lastVisualUpdateTime.current[agent.id] =
-          Date.now() + Math.random() * VISUAL_UPDATE_INTERVAL_MS;
-      }
-      if (!lastDecisionTime.current[agent.id]) {
-        const intervalMs = getDecisionIntervalMs(agents.length);
-        const staggerMs = (index * intervalMs) / Math.max(agents.length, 1);
-        lastDecisionTime.current[agent.id] =
-          Date.now() - intervalMs + INITIAL_DECISION_LEAD_MS + staggerMs;
+          now + Math.random() * VISUAL_UPDATE_INTERVAL_MS;
       }
     });
 
+    if (!wasHostRef.current) {
+      wasHostRef.current = true;
+      schedulerRef.current.resetForHostGain(controllableIds, now);
+    } else {
+      schedulerRef.current.syncAgents(controllableIds, now);
+    }
+
     return () => {
+      hostEpochRef.current += 1;
       Object.values(aiRenderTargetRefs.current).forEach((target) =>
         target.dispose(),
       );
       aiRenderTargetRefs.current = {};
       aiCameraRefs.current = {};
     };
-  }, [agents, gl, isHost]);
+  }, [agentIdsKey, gl, isHost, myId]);
 
   const extractImageDataFromRenderer = useCallback(
     (agentId: string): string | null => {
@@ -140,6 +150,11 @@ export const useAIAgentController = (myId: string) => {
 
   const updateLiveView = useCallback(
     (agentId: string) => {
+      if (
+        !aiCameraRefs.current[agentId] ||
+        !aiRenderTargetRefs.current[agentId]
+      )
+        return;
       const imageDataUrl = extractImageDataFromRenderer(agentId);
       if (imageDataUrl) {
         setAIAgentView(agentId, imageDataUrl);
@@ -150,24 +165,27 @@ export const useAIAgentController = (myId: string) => {
 
   const handleAIDecisionAndAction = useCallback(
     async (agentId: string) => {
-      if (decisionProcessingLock.current.has(agentId)) return;
-      decisionProcessingLock.current.add(agentId);
+      if (schedulerRef.current.isAnyInFlight()) return;
+      const startNow = Date.now();
+      const requestEpoch = hostEpochRef.current;
+
+      const imageDataUrl = extractImageDataFromRenderer(agentId);
+      if (!imageDataUrl) {
+        log.warn("ai.controller", "No image data for decision", { agentId });
+        return;
+      }
+
+      const agentState = useEyesStore.getState().managedEyes[agentId];
+      if (!agentState) return;
+
+      schedulerRef.current.markStarted(agentId, startNow);
+      let refused = false;
 
       try {
-        const imageDataUrl = extractImageDataFromRenderer(agentId);
-        if (!imageDataUrl) {
-          log.warn("ai.controller", "No image data for decision", { agentId });
-          return;
-        }
-
         const chatHistory = useCommunicationStore
           .getState()
           .messages.slice(-10);
 
-        // The agent's own situation: pose from the animated eye state, plus
-        // its recent actions and rolling long-term memory summary.
-        const agentState = useEyesStore.getState().managedEyes[agentId];
-        if (!agentState) return; // extractImageDataFromRenderer already checked
         const dirX = agentState.lookAt.x - agentState.position.x;
         const dirZ = agentState.lookAt.z - agentState.position.z;
         const roundedPos = roundArray([
@@ -239,6 +257,11 @@ export const useAIAgentController = (myId: string) => {
           selfState,
         );
 
+        // Ignore stale responses if this tab lost Host or unmounted mid-flight.
+        if (!isHostRef.current || hostEpochRef.current !== requestEpoch) {
+          return;
+        }
+
         if (!decision.ok) {
           log.warn("ai.controller", "Decision refused/failed", {
             agentId,
@@ -250,7 +273,7 @@ export const useAIAgentController = (myId: string) => {
             decision.reason === "unauthorized" ||
             decision.reason === "rate-limited"
           ) {
-            lastDecisionTime.current[agentId] = Date.now() + REFUSAL_BACKOFF_MS;
+            refused = true;
             void fetchAiStatus();
           }
           return;
@@ -277,54 +300,53 @@ export const useAIAgentController = (myId: string) => {
             agentId,
             action: movementAction,
           });
-          {
-            const { position: newPosition, lookAt: newLookAt } =
-              applyAgentAction(
-                agentState.position,
-                agentState.lookAt,
-                movementAction,
-                MOVEMENT_DISTANCE_MULTIPLIER,
-                undefined,
-                {
-                  selfId: agentId,
-                  eyes: radarEyes,
-                  boxes: radarBoxes,
-                },
-              );
+          const latestAgentState =
+            useEyesStore.getState().managedEyes[agentId] ?? agentState;
+          const { position: newPosition, lookAt: newLookAt } = applyAgentAction(
+            latestAgentState.position,
+            latestAgentState.lookAt,
+            movementAction,
+            MOVEMENT_DISTANCE_MULTIPLIER,
+            undefined,
+            {
+              selfId: agentId,
+              eyes: radarEyes,
+              boxes: radarBoxes,
+            },
+          );
 
-            updateAIAgentTarget(agentId, newPosition, newLookAt);
+          updateAIAgentTarget(agentId, newPosition, newLookAt);
 
-            const eyeUpdatePayload: EyeUpdateType = {
-              v: WIRE_FORMAT_VERSION,
-              type: "eyeUpdate",
-              id: agentId,
-              p: roundArray([
-                newPosition.x,
-                newPosition.y,
-                newPosition.z,
-              ]) as DomainVec3,
-              l: roundArray([
-                newLookAt.x,
-                newLookAt.y,
-                newLookAt.z,
-              ]) as DomainVec3,
-              t: Date.now(),
-            };
+          const eyeUpdatePayload: EyeUpdateType = {
+            v: WIRE_FORMAT_VERSION,
+            type: "eyeUpdate",
+            id: agentId,
+            p: roundArray([
+              newPosition.x,
+              newPosition.y,
+              newPosition.z,
+            ]) as DomainVec3,
+            l: roundArray([
+              newLookAt.x,
+              newLookAt.y,
+              newLookAt.z,
+            ]) as DomainVec3,
+            t: Date.now(),
+          };
 
-            const parsedPayload =
-              ValidatedEyeUpdatePayloadSchema.safeParse(eyeUpdatePayload);
-            if (!parsedPayload.success) {
-              log.error(
-                "ai.controller",
-                "Invalid eyeUpdate payload before sending",
-                {
-                  agentId,
-                  details: parsedPayload.error.flatten(),
-                },
-              );
-            } else {
-              useEventStore.getState().sendEyeUpdate(parsedPayload.data);
-            }
+          const parsedPayload =
+            ValidatedEyeUpdatePayloadSchema.safeParse(eyeUpdatePayload);
+          if (!parsedPayload.success) {
+            log.error(
+              "ai.controller",
+              "Invalid eyeUpdate payload before sending",
+              {
+                agentId,
+                details: parsedPayload.error.flatten(),
+              },
+            );
+          } else {
+            useEventStore.getState().sendEyeUpdate(parsedPayload.data);
           }
         }
       } catch (error) {
@@ -333,12 +355,10 @@ export const useAIAgentController = (myId: string) => {
           error: String(error),
         });
       } finally {
-        // max() so a refusal backoff set above isn't clobbered back to now.
-        lastDecisionTime.current[agentId] = Math.max(
-          lastDecisionTime.current[agentId] ?? 0,
-          Date.now(),
-        );
-        decisionProcessingLock.current.delete(agentId);
+        schedulerRef.current.markCompleted(agentId, Date.now(), {
+          refused,
+          dispatched: true,
+        });
       }
     },
     [extractImageDataFromRenderer, updateAIAgentTarget],
@@ -355,8 +375,10 @@ export const useAIAgentController = (myId: string) => {
       const allowDecisions =
         tabVisible && isAiLoopAllowed(useAiControlStore.getState());
 
+      const controllableIds: string[] = [];
       for (const agent of currentAgents) {
         if (agent.id === myId) continue;
+        controllableIds.push(agent.id);
 
         // Always render local POV thumbnails on the host (zero API cost).
         if (
@@ -366,16 +388,22 @@ export const useAIAgentController = (myId: string) => {
           updateLiveView(agent.id);
           lastVisualUpdateTime.current[agent.id] = now;
         }
+      }
 
-        const decisionIntervalMs = getDecisionIntervalMs(currentAgents.length);
-        if (
-          allowDecisions &&
-          now - (lastDecisionTime.current[agent.id] || 0) > decisionIntervalMs
-        ) {
-          if (!decisionProcessingLock.current.has(agent.id)) {
-            handleAIDecisionAndAction(agent.id);
-          }
-        }
+      if (!allowDecisions) return;
+
+      const nextAgentId = schedulerRef.current.pickNextDueAgent(
+        controllableIds,
+        now,
+        (id) =>
+          Boolean(
+            aiCameraRefs.current[id] &&
+            aiRenderTargetRefs.current[id] &&
+            useEyesStore.getState().managedEyes[id],
+          ),
+      );
+      if (nextAgentId) {
+        void handleAIDecisionAndAction(nextAgentId);
       }
     },
     [handleAIDecisionAndAction, myId, updateLiveView],

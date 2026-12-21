@@ -25,6 +25,7 @@ import {
 import { useCommunicationStore } from "@/stores/communicationStore";
 
 const ttsEnabled = import.meta.env["VITE_TTS_ENABLED"] !== "false";
+const SILENT_CAPTION_DURATION_MS = 7_000;
 
 interface ChatMessageProps {
   message: Message;
@@ -128,7 +129,7 @@ export const ChatMessage = ({
     silentCaptionTimerRef.current = setTimeout(() => {
       silentCaptionTimerRef.current = null;
       useCommunicationStore.getState().clearActiveSpeech(message.id);
-    }, 5_500);
+    }, SILENT_CAPTION_DURATION_MS);
   }, [message.id, message.text, message.userId, speakerName]);
 
   const stopAudio = useCallback(() => {

@@ -1,6 +1,11 @@
 import { test, expect } from "@playwright/test";
 
 test.describe("Visual Snapshots", () => {
+  // 3D WebGL + software SwiftShader screenshots need >30 s on 2-core CI runners.
+  test.beforeEach(() => {
+    test.slow();
+  });
+
   test.afterEach(async ({ page }) => {
     if (!page.isClosed()) {
       const closed = page
@@ -57,18 +62,23 @@ test.describe("Visual Snapshots", () => {
 
     // A live AI message while chat is collapsed shows the live captions pill
     // (and clicking it opens Shared Chat).
-    const liveCaptionText = `Vega live caption check ${Date.now()}`;
-    const postRes = await page.request.post("/api/events", {
-      data: {
-        type: "chatMessage",
-        id: crypto.randomUUID(),
-        userId: "ai-agent-3",
-        name: "Vega",
-        text: liveCaptionText,
-        timestamp: Date.now(),
-      },
-    });
-    expect(postRes.ok()).toBeTruthy();
+    const postVegaCaption = async (label: string) => {
+      const text = `${label} ${Date.now()}`;
+      const res = await page.request.post("/api/events", {
+        data: {
+          type: "chatMessage",
+          id: crypto.randomUUID(),
+          userId: "ai-agent-3",
+          name: "Vega",
+          text,
+          timestamp: Date.now(),
+        },
+      });
+      expect(res.ok()).toBeTruthy();
+      return text;
+    };
+
+    const liveCaptionText = await postVegaCaption("Vega live caption check");
     const captionPill = page.locator(".live-captions-pill");
     await expect(captionPill).toBeVisible({ timeout: 8_000 });
     await expect(captionPill).toContainText("Vega");
@@ -79,6 +89,14 @@ test.describe("Visual Snapshots", () => {
     await page.screenshot({
       path: "test-results/loaded.png",
       fullPage: true,
+    });
+
+    // Software WebGL full-page screenshots on 2-core CI runners can outlive the
+    // caption auto-dismiss timer, so post a fresh Vega line right before
+    // clicking to guarantee a full display window with no detach race.
+    const clickCaptionText = await postVegaCaption("Vega open chat check");
+    await expect(captionPill).toContainText(clickCaptionText, {
+      timeout: 8_000,
     });
 
     // Clicking the live captions pill opens the Shared Chat drawer directly.

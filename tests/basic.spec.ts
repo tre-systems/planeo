@@ -109,9 +109,49 @@ test("keeps Voice Cap / Muted state synced across HUD and Chat and avoids mislea
   page,
   request,
 }) => {
+  test.slow();
+
+  // Serve deterministic capped /api/ai/status responses so the test exercises
+  // the real fetchAiStatus -> applyStatus pipeline without racing initial load
+  // or triggering offline /api/ai/decision loops.
+  let currentBudget = {
+    aiHourly: 12,
+    aiHourlyLimit: 200,
+    aiDaily: 50,
+    aiDailyLimit: 400,
+    aiNeuronsDaily: 7300,
+    aiNeuronsDailyLimit: 8500,
+    ttsHourly: 10,
+    ttsHourlyLimit: 100,
+    ttsDaily: 40,
+    ttsDailyLimit: 200,
+  };
+  await page.route("**/api/ai/status", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        authMode: "free-tier",
+        requiresAuth: false,
+        publicFreeTier: true,
+        serverAiConfigured: false,
+        serverTtsConfigured: true,
+        activeProvider: "none",
+        activeModel: "",
+        ttsModel: "@cf/deepgram/aura-1",
+        budget: currentBudget,
+      }),
+    });
+  });
+
   await page.goto("/");
   await page.getByRole("button", { name: /Click to Start/i }).click();
   await expect(page.locator("canvas")).toBeVisible({ timeout: 20_000 });
+  // Wait for initial WebGL + Rapier + Troika scene boot to finish rendering
+  // before interacting with HUD controls so SwiftShader startup never starves clicks.
+  await expect(page.locator('img[alt="View from Orion"]')).toBeVisible({
+    timeout: 20_000,
+  });
 
   // Open Shared Chat so both bottom status bar and chat header voice buttons
   // are visible simultaneously.
@@ -127,30 +167,8 @@ test("keeps Voice Cap / Muted state synced across HUD and Chat and avoids mislea
     hasText: /Voice On|Voice Cap|Muted/,
   });
 
-  // Simulate daily Neuron voice reserve ceiling reached (7,300 of 8,500).
-  await page.evaluate(() => {
-    window.__aiControlStore?.setState({
-      statusLoaded: true,
-      authMode: "free-tier",
-      serverAiConfigured: true,
-      serverTtsConfigured: true,
-      budget: {
-        aiHourly: 12,
-        aiHourlyLimit: 200,
-        aiDaily: 50,
-        aiDailyLimit: 400,
-        aiNeuronsDaily: 7300,
-        aiNeuronsDailyLimit: 8500,
-        ttsHourly: 10,
-        ttsHourlyLimit: 100,
-        ttsDaily: 40,
-        ttsDailyLimit: 200,
-      },
-    });
-  });
-
-  await expect(statusVoiceBtn).toHaveText("Voice Cap");
-  await expect(chatVoiceBtn).toHaveText("Voice Cap");
+  await expect(statusVoiceBtn).toHaveText("Voice Cap", { timeout: 10_000 });
+  await expect(chatVoiceBtn).toHaveText("Voice Cap", { timeout: 10_000 });
   await expect(statusVoiceBtn).toHaveAttribute("aria-pressed", "true");
   await expect(chatVoiceBtn).toHaveAttribute("aria-pressed", "true");
   const dailyTitle = await statusVoiceBtn.getAttribute("title");
@@ -160,30 +178,32 @@ test("keeps Voice Cap / Muted state synced across HUD and Chat and avoids mislea
 
   // Toggle Voice Cap -> Muted -> back: both buttons must return to Voice Cap.
   await statusVoiceBtn.click();
-  await expect(statusVoiceBtn).toHaveText("Muted");
-  await expect(chatVoiceBtn).toHaveText("Muted");
+  await expect(statusVoiceBtn).toHaveText("Muted", { timeout: 10_000 });
+  await expect(chatVoiceBtn).toHaveText("Muted", { timeout: 10_000 });
   await expect(statusVoiceBtn).toHaveAttribute("aria-pressed", "false");
   await expect(chatVoiceBtn).toHaveAttribute("aria-pressed", "false");
 
   await chatVoiceBtn.click();
-  await expect(statusVoiceBtn).toHaveText("Voice Cap");
-  await expect(chatVoiceBtn).toHaveText("Voice Cap");
+  await expect(statusVoiceBtn).toHaveText("Voice Cap", { timeout: 10_000 });
+  await expect(chatVoiceBtn).toHaveText("Voice Cap", { timeout: 10_000 });
   await expect(statusVoiceBtn).toHaveAttribute("aria-pressed", "true");
   await expect(chatVoiceBtn).toHaveAttribute("aria-pressed", "true");
 
   // Switching to hourly clip cap updates both tooltips cleanly.
-  await page.evaluate(() => {
-    const prev = window.__aiControlStore?.getState().budget;
-    if (!prev) return;
-    window.__aiControlStore?.setState({
-      budget: {
-        ...prev,
-        aiNeuronsDaily: 500,
-        ttsHourly: 100,
-        ttsDaily: 100,
-      },
-    });
-  });
+  currentBudget = {
+    ...currentBudget,
+    aiNeuronsDaily: 500,
+    ttsHourly: 100,
+    ttsDaily: 100,
+  };
+  await page.evaluate((budget) => {
+    window.__aiControlStore?.setState({ budget });
+  }, currentBudget);
+  await expect(statusVoiceBtn).toHaveAttribute(
+    "title",
+    /Hourly voice clip cap/,
+    { timeout: 10_000 },
+  );
   const hourlyTitle = await statusVoiceBtn.getAttribute("title");
   expect(hourlyTitle).toContain("Hourly voice clip cap");
   expect(hourlyTitle).not.toContain("00:00 UTC");
@@ -233,7 +253,7 @@ test("keeps Voice Cap / Muted state synced across HUD and Chat and avoids mislea
   await expect(speechBtn).toHaveText("▶ Voice");
 
   await speechBtn.click();
-  await expect(speechBtn).toHaveText("Voice cap", { timeout: 5_000 });
+  await expect(speechBtn).toHaveText("Voice cap", { timeout: 10_000 });
   expect(ttsRequests.some((url) => url.includes("cachedOnly=1"))).toBe(true);
 
   // When browser speechSynthesis genuinely starts and completes on a capped
@@ -253,5 +273,5 @@ test("keeps Voice Cap / Muted state synced across HUD and Chat and avoids mislea
   });
 
   await speechBtn.click();
-  await expect(speechBtn).toHaveText("↻ Local", { timeout: 5_000 });
+  await expect(speechBtn).toHaveText("↻ Local", { timeout: 10_000 });
 });

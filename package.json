@@ -41,8 +41,8 @@
     "verify": "eslint . --fix && prettier --write . && tsc --noEmit && node scripts/check-diagrams.mjs && vitest run",
     "verify:ci": "prettier --check . && eslint . --max-warnings 0 && tsc --noEmit && node scripts/check-diagrams.mjs && vitest run",
     "check": "npm run verify && playwright test --reporter=list",
-    "deps": "npx npm-check-updates",
-    "deps:update": "npx npm-check-updates -u && npm run nuke",
+    "deps": "npx --yes npm-check-updates",
+    "deps:update": "npx --yes npm-check-updates -u && npm run nuke",
     "nuke": "rm -rf node_modules package-lock.json dist && npm install",
     "test:e2e": "playwright test",
     "test:e2e:watch": "playwright test --ui"
@@ -70,7 +70,6 @@
     "eslint-plugin-import": "^2.31.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.7.0",
-    "npm-check-updates": "^18.0.1",
     "prettier": "^3.5.3",
     "typescript": "^5",
     "typescript-eslint": "^8.64.0",

@@ -237,7 +237,12 @@ test.describe
         () => {
           const eyes = window.__rawEyeEventStore?.getState().eyes ?? {};
           const names = new Set(Object.values(eyes).map((e) => e.name));
-          return names.has("Alpha") && names.has("Gamma");
+          const text =
+            document.querySelector(".status-pill")?.textContent ?? "";
+          const m = text.match(/(\d+) online/);
+          return (
+            names.has("Alpha") && names.has("Gamma") && Number(m?.[1] ?? 0) >= 3
+          );
         },
         undefined,
         { timeout: 10_000 },
